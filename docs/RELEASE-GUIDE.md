@@ -1,12 +1,12 @@
 # 建项目监控的接手、发布和原地升级
 
-适用于 2.0.7 及后续仍兼容原更新器的 Windows 发布。先看 [HANDOFF.md](../HANDOFF.md) 和 [2.0.7 验收记录](releases/2.0.7.md)。本页命令使用 PowerShell，上一条命令失败时停下排查。生产上传、发布以及真实电脑安装各自需要对应的明确授权。不要把旧指令视作新一次发布的授权。
+适用于 2.0.7 及后续仍兼容原更新器的 Windows 发布。[2.0.8 验收记录](releases/2.0.8.md)涵盖清理记录与未检测账户标记。先看 [HANDOFF.md](../HANDOFF.md) 和 [2.0.7 验收记录](releases/2.0.7.md)。本页命令使用 PowerShell，上一条命令失败时停下排查。生产上传、发布以及真实电脑安装各自需要对应的明确授权。不要把旧指令视作新一次发布的授权。
 
 ## 先弄清三条入口
 
 | 使用方 | 实际入口 | 发布完成的证据 |
 | --- | --- | --- |
-| 已装 2.0.5 的电脑 | 原目录 `Start.cmd` 调用 `updater/UpdateAgent.exe`，读取[固定更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json) | 未改配置的公开 2.0.5 副本收到新版本，选择「是」后校验 998 个程序文件（2.0.7）及全部测试资料 |
+| 已装 2.0.5 的电脑 | 原目录 `Start.cmd` 调用 `updater/UpdateAgent.exe`，读取[固定更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json) | 未改配置的公开 2.0.5 副本收到新版本，选择「是」后校验清单列出的所有程序文件及全部测试资料 |
 | 新装用户 | [软件下载中心](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu) 的静态卡片，下载完整 ZIP | 线上页面查到正确版本，点击对应链接的下载文件与发布包哈希相同 |
 | 维护人员、备用下载 | [源码](https://github.com/nmrsz645-bit/jianxiangmu) 的 main、版本 tag、[GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases) | main 工作流通过，tag 指向该次构建提交，公开附件可下载并校验 |
 
@@ -28,7 +28,7 @@ Set-Location .\jianxiangmu
 git status --short --branch
 git fetch origin --tags
 git log -1 --oneline
-git show --no-patch v2.0.7
+git show --no-patch v2.0.8
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 ```
@@ -102,6 +102,8 @@ if ($LASTEXITCODE) { throw '原地更新测试失败' }
 2. `check_upgrade.py` 每次解压一个全新的公开 2.0.5 到专用临时目录。预验收只在这个副本把清单指向版本目录。看清弹窗中的版本，第一次选「否」，第二次选「是」，确认完成。工具检查 17 个无效标记、程序哈希和 app.previous 备份。拒绝更新时也必须实际看到提示才能算通过。任何失败均不得切换线上清单。
 3. 独立下载完整包，核对 SHA-256，解压到全新目录。从 Start.cmd 启动，核对标题版本、项目清理默认关闭、账户未配置和正常退出。不得在生产客户端试验、导入授权、点击立即扫描或实际删除。确认组件可用后提交审核过的变动。升级时使用原版启动器，不能要求旧版支持新开发的协议。
 
+2.0.8 及以后需要同时验证带清理功能的升级来源。将公开 2.0.7 完整包按[原版校验值](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/2.0.7/SHA256SUMS.txt)核对后，解压到独立空目录。只用合成名单及无效文件验证清理开关、待核对保护、专用日志与账户状态。每次接受和拒绝测试都用新副本。预验收只在该副本指向版本清单。切换固定入口后再用原配置从 Start.cmd 安装，核对全部程序文件、合成标记及回退副本。不得取用真实安装中的私密文件。
+
 ## 4. 同步 GitHub、下载站
 
 只暂存本次审核过的源码和文档，查清 Git 差异、测试、构建与发布包的一致性。不要提交虚拟环境、安装包、个人备份和私密数据。按仓库方式让已审查提交进入 main。GitHub Actions 只测试和临时构建。确认成功后再打新标签，禁止覆盖现有标签、修改历史附件或强制推送。
@@ -146,8 +148,8 @@ if ($LASTEXITCODE) { throw '正式渠道旧版升级失败' }
 <a id="manual"></a>
 ## 6. 用户现场操作、排障和回退
 
-- **原机 2.0.5**。先安全停止后台，等当前扫描结束并退出所有窗口。在同一安装目录双击最外层 Start.cmd。确认更新后核对标题、授权状态、账户范围及默认关闭的清理开关。检查无误再由使用者按需启动后台。旧文件夹名称可能仍带 2.0.5，实际版本看 app/version.json 和窗口标题。
-- **没有提示**。先确认原版外层 Start.cmd、updater/UpdateAgent.exe、updater/enabled.flag 和版本文件存在，网络能访问固定清单，版本号更高。直接打开 EXE、app/Start-App.cmd、登录自启 worker 或一直不退出的 2.0.5 不会检查。若用户主动禁用，不要擅自重新开启。2.0.7 的界面只读取版本并提示，不主动安装。
+- **原机 2.0.5 或 2.0.7**。先安全停止后台，等当前扫描结束并退出所有窗口。在同一安装目录双击最外层 Start.cmd。确认更新后核对标题、授权状态、完整账户顺序、升级前的清理开关和待核对保护状态。检查无误再由使用者按需启动后台。旧文件夹名称可能仍带 2.0.5，实际版本看 app/version.json 和窗口标题。
+- **没有提示**。先确认原版外层 Start.cmd、updater/UpdateAgent.exe、updater/enabled.flag 和版本文件存在，网络能访问固定清单，版本号更高。直接打开 EXE、app/Start-App.cmd、登录自启 worker 或一直不退出的 2.0.5 不会检查。若用户主动禁用，不要擅自重新开启。2.0.7 起界面只读取版本并提示，不主动安装。
 - **独立 2.0.6 桌面包**。没有外层更新器时，先停稳，原机做好受控备份并核对目录。保留原 EXE 所在目录中的所有私密文件，按原布局只更新 EXE、_internal 和包根 scripts、version.json、说明。不要把完整包的 app 解压覆盖旧目录，不要另开无资料的新目录误判为数据丢失。需要接入外层更新时应单独确认现场目录和迁移方案，不自动跨目录复制资料。
 - **发布异常**。先暂停继续推广。核对线上版本仍是本次问题版、旧清单备份哈希准确且旧 app.zip 仍有效。经明确授权后，只将备份写回 `oss://luotuoruanjiangengx/updates/jian-xiang-mu/latest.json` 并读回校验。网站需要撤回时在其仓库恢复本产品原有卡片，避免覆盖他人的后续提交。保留已发布版本对象，另发更高修复版。还原清单只阻止后续升级，不能自动降级已装用户。
 - **原机升级异常**。停止监控和窗口，保留当前 app 及 app.previous，二者都可能含真实授权。核对启动路径、写权限、文件占用、磁盘空间。不能直接用旧备份覆盖现有授权、账户、待核对保护、队列或日志，不能把 app.previous 发给其他人。需要现场恢复时先取得明确授权，保留最新私密资料，仅恢复相容程序文件。软件回退无法恢复平台上已删除的项目。

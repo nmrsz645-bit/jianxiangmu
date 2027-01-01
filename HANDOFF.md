@@ -1,12 +1,10 @@
 # 建项目监控交接文档
 
-**本地候选 2.0.8** 在分支 `feature/cleanup-history-2.0.8`。开发范围为 72 小时清理记录、未检测账户标记和界面完整账户 ID。发布与远程安装须另外获得明确授权。此分支没有更改清理开关默认值、重建阈值、账户范围或删除名单选择规则。
+**2.0.8** 增加最近 72 小时清理记录、未检测账户标记和完整账户 ID。旧版本的清理开关与防重复保护继续生效。没有改变重建阈值、账户范围和项目选择规则。发布与远程安装分别需要明确授权。
 
-接手时核对 `release_template/version.json` 及本机分支。远端 main 和公开下载说明仍对应下述已发布版本。若只有本地源码包，先解压至新目录，再按 README 安装测试依赖。候选版交接和验收见 [2.0.8 记录](docs/releases/2.0.8.md)。
+**当前版本 2.0.8**。获取源码请从 [main](https://github.com/nmrsz645-bit/jianxiangmu) 克隆，复现该版本时核对 tag `v2.0.8`。接手先读 README、AGENTS、本文和[发布指南](docs/RELEASE-GUIDE.md)，再核对工作树、远端和[公开更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。本机交付物与验收范围见[版本记录](docs/releases/2.0.8.md)。
 
-**当前版本 2.0.7**。获取源码请从 [main](https://github.com/nmrsz645-bit/jianxiangmu) 克隆，复现该版本时核对 tag `v2.0.7`。接手先读 README、AGENTS、本文和[发布指南](docs/RELEASE-GUIDE.md)，再核对工作树、远端和[公开更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。本机交付物与验收范围见[版本记录](docs/releases/2.0.7.md)。
-
-**原有 2.0.5 用户**应在原电脑安全停止后台、退出窗口后，双击最外层 `Start.cmd` 并选择「是」。外层独立更新器负责安装，授权、账户、日志和队列留在本机。不要给使用者发 app.zip 或让其用新装包覆盖工作目录。2.0.6 独立版的手工处理见[升级说明](docs/RELEASE-GUIDE.md#manual)。
+**原有 2.0.5 和 2.0.7 用户**应在原电脑安全停止后台、退出窗口后，双击最外层 `Start.cmd` 并选择「是」。外层独立更新器负责安装，授权、账户、日志和队列留在本机。不要给使用者发 app.zip 或让其用新装包覆盖工作目录。2.0.6 独立版的手工处理见[升级说明](docs/RELEASE-GUIDE.md#manual)。
 
 ## 1. 用途、边界与架构
 
@@ -52,7 +50,7 @@ $env:PATH = "$PWD\.venv\Scripts;$env:PATH"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_desktop_release.ps1
 ```
 
-2.0.7 发布前本地 116 项测试及 33 个子测试通过。2.0.7 增加了离线业务测试、异常恢复测试、窗口与接口验证，详见 [项目清理与验收](docs/PROJECT-CLEANUP.md)。GitHub Actions 在推送到 `main` 或向 `main` 提交 PR 时，会使用 Windows + Python 3.13 运行同一测试命令并在 Runner 临时目录执行构建。工作流不会发布或修改线上更新清单。
+2.0.8 发布前本地 135 项测试及 38 个子测试通过。2.0.7 增加了离线业务测试、异常恢复测试、窗口与接口验证，详见 [项目清理与验收](docs/PROJECT-CLEANUP.md)。GitHub Actions 在推送到 `main` 或向 `main` 提交 PR 时，会使用 Windows + Python 3.13 运行同一测试命令并在 Runner 临时目录执行构建。工作流不会发布或修改线上更新清单。
 
 ## 4. 本机安全配置与获取方式
 
@@ -77,14 +75,14 @@ APP_ID、Secret 和完整回调地址只能由有权管理该千川/OceanEngine 
 3. 明确授权后用 `stage` 写入阿里云 OSS 版本目录，先用 `tools/check_upgrade.py` 在隔离副本分别验证拒绝和接受，确认资料与备份。查看原机以外的独立新装目录能否从最外层启动。
 4. 用已审查的提交更新 GitHub main，确认 Windows CI，创建新 tag 和 Release，上传完整包及校验文件。同步独立下载站的建项目监控卡片，校验线上附件。发布到 GitHub 不会自动修改 OSS。
 5. 最后用 `activate` 比对旧清单 SHA-256 并备份后更新 `updates/jian-xiang-mu/latest.json`。用 `verify` 和 `check_upgrade.py --live` 再查一次。只有正式入口能被原版 2.0.5 识别才说明旧用户具备收取条件。已经运行的 2.0.5 不会主动轮询。
-6. 2.0.7 完整版还能在界面左下角检查更新。开关启用时窗口启动约 15 秒后及每 6 小时只读检查。发现新版只显示提示，安装时仍由原 Start.cmd 拉起确认框。开机自启 worker 不负责安装。
+6. 从 2.0.7 起，完整版还能在界面左下角检查更新。开关启用时窗口启动约 15 秒后及每 6 小时只读检查。发现新版只显示提示，安装时仍由原 Start.cmd 拉起确认框。开机自启 worker 不负责安装。
 7. 升级后可能生成 `app.previous`，包含旧授权和历史数据，必须按私密文件处理。回滚不得覆盖已经更新的 Token、账户、失败队列及清理保护。版本回退不能撤销平台删除。
 
 ## 6. 已完成、未完成与已知限制
 
 2.0.7 新增“项目清理”页。用户点击“开启自动清理”并确认后才启用。先用只读预览核对项目名、创建时间和状态。删除的对象是当前账户的项目，按真实创建时间跨组排序，包含启用中的项目。保留原有 88 单元重建及最新单元复制逻辑。授权、自启脚本兼容与 EXE 同级或包根的 `scripts` 目录。
 
-2.0.7 已在 [GitHub](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.7)、[下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu) 和旧客户端固定通道发布。从原版 2.0.5 的 Start.cmd 经正式通道升级到新版界面的完整流程已在隔离环境验证，详见[发布后验证记录](docs/releases/2.0.7.md)。后续文档提交不会改变标签指向，复现安装包请以 v2.0.7 为准。
+历史版 2.0.7 已在 [GitHub](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.7)、[下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu) 和旧客户端固定通道发布。此前从原版 2.0.5 的 Start.cmd 经正式通道升级到 2.0.7 界面的完整流程已在隔离环境验证，详见[发布后验证记录](docs/releases/2.0.7.md)。后续文档提交不会改变标签指向，复现历史安装包请以 v2.0.7 为准。
 
 此前经单独授权在旧机只读核对过平台项目列表字段和排序。本次发布未在真实账户上试删或重建，未在客户机直接安装。实际授权有效性、删除权限、名额释放延迟和旧电脑就地升级仍需现场确认。未经明确授权不得操作生产账户或替客户安装。
 

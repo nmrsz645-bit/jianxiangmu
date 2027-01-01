@@ -1,24 +1,22 @@
 # 建项目监控
 
-本地 2.0.8 候选版加入了**最近 72 小时清理记录**和**未检测账户标记**。下方公开安装与更新说明仍对应已发布的 2.0.7。候选版未经发布，原安装目录保持不动。
-
 `建项目监控` 是 Windows 本地桌面程序，用于监控已授权千川账户中的项目单元数。当同一项目组的最高编号项目达到阈值（默认 88）时，程序创建名称尾缀加一的新项目，并复制该源项目最新的单元。
 
-**2.0.7** 增加了默认关闭的项目清理和界面更新提示。可从[国内下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu)或 [GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.7) 获取完整包。升级前请先看下面的说明。
+**2.0.8** 加入了[最近 72 小时清理记录](docs/PROJECT-CLEANUP.md)和未检测账户标记，界面显示完整账户 ID。可从[国内下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu)或 [GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.8) 获取完整包。升级前请先看下面的说明。
 
-## 已经在用 2.0.5
+## 已经在用 2.0.5 或 2.0.7
 
 1. 打开原版的「监控控制」，点击「安全停止」，等后台显示未运行再退出所有窗口。确认没有正在进行的一次扫描。
-2. 双击**原安装目录最外层的 Start.cmd**。看到“发现新版本 2.0.7”后选「是」，完成后点「确定」。如果后台仍在运行，先选「否」，等安全停止后再试。直接双击 EXE、执行 app\Start-App.cmd 或开机自启后台都不会触发旧版更新器。
-3. 核对标题、授权状态和账户范围，按需重新启动监控。原机更新保留原位置的授权、账户、队列和日志，无需因升级重新导入。独立的授权过期仍需本人处理。不要将新包解压覆盖旧目录。
+2. 双击**原安装目录最外层的 Start.cmd**。看到“发现新版本 2.0.8”后选「是」，完成后点「确定」。如果后台仍在运行，先选「否」，等安全停止后再试。直接双击 EXE、执行 app\Start-App.cmd 或开机自启后台都不会触发旧版更新器。
+3. 核对标题、授权状态和账户范围，按需重新启动监控。原机更新保留原位置的授权、账户、清理开关、待核对保护、队列和日志，无需因升级重新导入。独立的授权过期仍需本人处理。不要将新包解压覆盖旧目录。
 
-2.0.7 完整安装版在更新开关开启时，窗口启动约 15 秒后及每 6 小时检查公开版本，左下角显示可用新版。也可手动点「检查更新」。只读取公共清单，界面不会替换运行中的程序。更新安装始终通过原目录 Start.cmd 确认。无外层启动器的 2.0.6 独立包请按[升级说明](docs/RELEASE-GUIDE.md#manual)操作。
+从 2.0.7 起，完整安装版在更新开关开启时，窗口启动约 15 秒后及每 6 小时检查公开版本，左下角显示可用新版。也可手动点「检查更新」。只读取公共清单，界面不会替换运行中的程序。更新安装始终通过原目录 Start.cmd 确认。无外层启动器的 2.0.6 独立包请按[升级说明](docs/RELEASE-GUIDE.md#manual)操作。
 
 维护入口见 [HANDOFF.md](HANDOFF.md)。另一台电脑接手、构建、GitHub、OSS、下载站和升级验收见[发布指南](docs/RELEASE-GUIDE.md)。
 
 ## 安装与首次启动
 
-1. 新机使用完整包 jian-xiang-mu-2.0.7.zip，核对 [SHA-256](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/2.0.7/SHA256SUMS.txt)。
+1. 新机使用完整包 jian-xiang-mu-2.0.8.zip，核对 [SHA-256](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/2.0.8/SHA256SUMS.txt)。
 2. 解压到本机可写的新目录，保留 Start.cmd、app、updater 和使用说明。完整包的版本在 app/version.json。
 3. 双击最外层 Start.cmd。Windows SmartScreen 可能因该版本未做商业代码签名而提示风险。不要关闭系统安全功能，请按组织的可信软件流程处理。
 4. 在 **授权配置** 中输入你本人授权的 `APP_ID`、`Secret` 和包含 `auth_code` 的完整回调地址，点击 **保存并导入授权**。
