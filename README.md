@@ -2,15 +2,23 @@
 
 `建项目监控` 是 Windows 本地桌面程序，用于监控已授权千川账户中的项目单元数。当同一项目组的最高编号项目达到阈值（默认 88）时，程序创建名称尾缀加一的新项目，并复制该源项目最新的单元。
 
-当前发布版本：`2.0.6`。安装包与校验值见 [GitHub Releases](../../releases)。面向维护者的完整交接信息见 [HANDOFF.md](HANDOFF.md)。
+**2.0.7** 增加了默认关闭的项目清理和界面更新提示。可从[国内下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu)或 [GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.7) 获取完整包。升级前请先看下面的说明。
 
-新 Windows 接手、版本构建、GitHub Release、手工升级和网站边界见 [docs/RELEASE-GUIDE.md](docs/RELEASE-GUIDE.md)。
+## 已经在用 2.0.5
+
+1. 打开原版的「监控控制」，点击「安全停止」，等后台显示未运行再退出所有窗口。确认没有正在进行的一次扫描。
+2. 双击**原安装目录最外层的 Start.cmd**。看到“发现新版本 2.0.7”后选「是」，完成后点「确定」。如果后台仍在运行，先选「否」，等安全停止后再试。直接双击 EXE、执行 app\Start-App.cmd 或开机自启后台都不会触发旧版更新器。
+3. 核对标题、授权状态和账户范围，按需重新启动监控。原机更新保留原位置的授权、账户、队列和日志，无需因升级重新导入。独立的授权过期仍需本人处理。不要将新包解压覆盖旧目录。
+
+2.0.7 完整安装版在更新开关开启时，窗口启动约 15 秒后及每 6 小时检查公开版本，左下角显示可用新版。也可手动点「检查更新」。只读取公共清单，界面不会替换运行中的程序。更新安装始终通过原目录 Start.cmd 确认。无外层启动器的 2.0.6 独立包请按[升级说明](docs/RELEASE-GUIDE.md#manual)操作。
+
+维护入口见 [HANDOFF.md](HANDOFF.md)。另一台电脑接手、构建、GitHub、OSS、下载站和升级验收见[发布指南](docs/RELEASE-GUIDE.md)。
 
 ## 安装与首次启动
 
-1. 从与版本号相符的 GitHub Release 下载 `建项目监控-2.0.6.zip`。
-2. 解压整个压缩包到一个本地目录；不要只复制 `建项目监控.exe`。目录必须保留 `建项目监控\\_internal\\` 和 `scripts\\`。
-3. 双击 `建项目监控\\建项目监控.exe`。Windows SmartScreen 可能因该版本未做商业代码签名而提示风险；不要关闭系统安全功能，请按组织的可信软件流程处理。
+1. 新机使用完整包 jian-xiang-mu-2.0.7.zip，核对 [SHA-256](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/2.0.7/SHA256SUMS.txt)。
+2. 解压到本机可写的新目录，保留 Start.cmd、app、updater 和使用说明。完整包的版本在 app/version.json。
+3. 双击最外层 Start.cmd。Windows SmartScreen 可能因该版本未做商业代码签名而提示风险。不要关闭系统安全功能，请按组织的可信软件流程处理。
 4. 在 **授权配置** 中输入你本人授权的 `APP_ID`、`Secret` 和包含 `auth_code` 的完整回调地址，点击 **保存并导入授权**。
 5. 在 **账户与项目** 中按需填写账户 ID（每行一个）并保存；也可留空，程序会使用本次授权返回的账户列表。
 6. 回到 **运行总览** 或 **监控控制**，点击 **启动后台监控**。
@@ -38,11 +46,22 @@
 - “安全停止”会在当前 API 扫描结束后停止后台进程；关闭界面本身不会停止已启动的后台监控。
 - 可在界面中安装或取消开机自启。程序优先创建当前 Windows 用户的计划任务；无权限时会改用启动文件夹。
 
+### 项目清理
+
+**默认关闭。** 在左侧选“项目清理”，选择账户后点“只读预览”。它只查询当前所选账户的项目及单元，显示平台创建时间、项目名称和状态。手工账户按保存顺序显示序号与尾号。如使用自动发现，可在首次常规扫描后选择账户。预览可在未满 30 个时查看，不会创建或删除，也不会刷新授权、启动后台或修改重试队列。常规扫描可能有真实写入。
+
+打开“开启自动清理”并确认后，开关对**监控范围内所有账户**生效。预览的下拉框只决定查看哪个账户。各账户独立计算，后台、开机自启和“立即扫描一次”都使用该开关。停用请点“关闭自动清理”，已经发出的操作无法撤回。
+
+1. 仅在需要重建时检查当前账户的未删除项目总数。项目数未满 30 时正常创建，满 30 但无需重建时不清理。
+2. 全账户按 `project_create_time` 从早到晚选最多 6 个项目，时间相同按项目 ID 升序。不按名称、编号或修改时间排序，不限项目组。可选不足 6 个就按实际数量处理。跳过无有效创建时间的项目，保护本次及同轮待复制源、队列中待用的源项目和待补单元的目标项目。
+3. **包含正在投放的项目，删除整个项目可能使其下属单元停止投放。软件无法撤销。** 不调用单元删除接口。清理后重新查询，有名额再重建。常见结果为 30 → 24 → 25。
+4. 超时或部分失败先复查，重试不会再挑一批。若显示“待核对”，先到平台核实上次名单和目标项目。只有确认可以重新评估时才点“核对上次清理”并确认解除保护。操作本身只更改本机保护记录，后续扫描可能再清理。请勿多机或多份软件同时管理同一账户。
+
 ## 规则与限制
 
 - 项目名以最后的 `_数字` 作为序号；每个同名项目组只检查序号最高的项目。达到 88 个单元时，目标名称为该最高序号加一。
 - 新项目会复制源项目的最新单元。创建或复制失败会写入本机失败队列，默认 3 分钟后重试。
-- 千川接口返回“已创建 30 个项目”之类的项目数上限时，程序不会自动删除、绕过或清理项目；需要由账户管理员处理。
+- 仅靠接口报错不会触发删除。清理关闭、权限不足、项目或单元归属异常、分页不完整等情况下不会执行自动删除。
 - 程序会保留本机日志约 72 小时。日志和失败队列可能含业务信息，不得上传或提交。
 
 ## 常见问题
@@ -53,7 +72,7 @@
 | 回调地址校验失败 | 粘贴包含 `auth_code` 的完整回调 URL，而不是只粘贴授权码。 |
 | 授权成功但账户列表有警告 | 检查手动账户 ID 是否属于当前授权；删除无权限的 ID，或清空列表后重新导入授权。 |
 | 没有扫描结果 | 确认后台监控已启动，等待首轮扫描，并在 **运行日志** 查看 `project_monitor.log`。 |
-| 创建失败持续重试 | 在日志中确认接口返回原因；项目数上限、权限不足和接口参数错误需要人工处理。不要手工改失败队列或 Token 文件。 |
+| 创建失败持续重试 | 核对平台权限和“项目清理”的待核对提示。只允许查项目不代表有删除权限。不要手工改失败队列、待核对文件或 Token。 |
 | Windows 阻止打开程序 | 本版未使用商业代码签名。不要关闭防护；通过组织的软件分发/签名流程验证来源。 |
 
 ## 从源码开发
@@ -62,19 +81,19 @@
 
 ```powershell
 py -3.13 -m venv .venv
-.\\.venv\\Scripts\\python.exe -m pip install -r requirements-dev.txt
-.\\.venv\\Scripts\\python.exe -m pytest -q
-.\\.venv\\Scripts\\python.exe app\\manager_gui.py
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe app\manager_gui.py
 ```
 
 构建本地候选包：
 
 ```powershell
-$env:PATH = "$PWD\\.venv\\Scripts;$env:PATH"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build_desktop_release.ps1
+$env:PATH = "$PWD\.venv\Scripts;$env:PATH"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_desktop_release.ps1
 ```
 
-输出为 `release\\建项目监控-<版本号>`。构建脚本只复制程序、依赖、脚本、使用说明和版本文件；不要把本机私密目录加入安装包。发布、升级和维护细节见 [HANDOFF.md](HANDOFF.md)。
+构建脚本生成独立桌面目录。还需用 tools/pack_release.py 生成带更新器的完整包和单独的 app.zip。向 GitHub 推送源码不会修改客户端的[更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。
 
 ## 私密文件边界
 
@@ -83,4 +102,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build_desktop_relea
 - `config/`
 - `data/`，包括 `tokens.json`、失败队列和扫描快照
 - `logs/`
+- 原地升级产生的 app.previous 及所有本机历史备份
 - 根目录和 `release_template/` 下的 `千川接口.txt`、`账户ID.txt`、`项目名称.txt`

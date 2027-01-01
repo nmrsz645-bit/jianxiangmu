@@ -1,11 +1,13 @@
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
+from http.client import HTTPException
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -13,7 +15,8 @@ from tkinter import messagebox, ttk
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import project_monitor, status_panel
+from app import project_cleanup as cleanup
+from app import project_monitor, status_panel, update_notice
 
 
 APP_TITLE = "建项目监控"
@@ -24,12 +27,48 @@ MUTED_COLOR = "#607080"
 ACCENT_COLOR = "#0f766e"
 WARNING_COLOR = "#b45309"
 DANGER_COLOR = "#b42318"
+CLEANUP_CONFIRM = (
+    "确认对当前监控范围内的账户启用自动清理？\n\n"
+    "仅在需要重建且该账户已有 30 个未删除项目时触发。按平台创建时间从早到晚，"
+    "跨项目组删除最多 6 个项目，不足 6 个就删除符合条件的项目。\n\n"
+    "正在投放的项目也会删除，下属单元可能停止投放。删除无法在本软件撤销。"
+    "待复制的源项目和待补单元的目标项目受保护。\n\n"
+    "启用后从下次扫描生效，包括后台、开机自启和立即扫描。"
+)
 
 
 def application_base_dir():
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[1]
+
+
+def scripts_dir(base_dir):
+    base = Path(base_dir)
+    if getattr(sys, "frozen", False) and not (base / "scripts").is_dir():
+        return base.parent / "scripts"
+    return base / "scripts"
+
+
+def application_version(base_dir):
+    base = Path(base_dir)
+    paths = [base / "version.json", base.parent / "version.json"] if getattr(sys, "frozen", False) else [
+        base / "release_template" / "version.json"
+    ]
+    for path in paths:
+        info = status_panel.read_json(path, {})
+        if isinstance(info, dict) and info.get("version"):
+            return str(info["version"])
+    return "未知版本"
+
+
+def project_status(project):
+    status = project.get("status_first") or project.get("status")
+    return {
+        "PROJECT_STATUS_ENABLE": "已启用", "PROJECT_STATUS_DISABLE": "已暂停",
+        "PROJECT_STATUS_DONE": "已结束", "PROJECT_STATUS_NOT_START": "未开始",
+        "PROJECT_STATUS_BUDGET_EXCEED": "预算不足", "PROJECT_STATUS_NO_SCHEDULE": "非投放时段",
+    }.get(status, "未知")
 
 
 def read_text(path):
@@ -148,7 +187,8 @@ class ManagerApp(tk.Tk):
     def __init__(self, base_dir):
         super().__init__()
         self.base_dir = Path(base_dir)
-        self.title(APP_TITLE)
+        self.version = application_version(base_dir)
+        self.title(f"{APP_TITLE}  v{self.version}")
         self.geometry("1160x760")
         self.minsize(1000, 680)
         self.configure(bg=WINDOW_COLOR)
@@ -157,6 +197,8 @@ class ManagerApp(tk.Tk):
         self.show_page("overview")
         self.refresh_all()
         self.after(10000, self.auto_refresh)
+        if getattr(sys, "frozen", False) and update_notice.enabled(self.base_dir):
+            self.after(15000, self._background_update_check)
 
     def _build_style(self):
         style = ttk.Style(self)
@@ -172,20 +214,73 @@ class ManagerApp(tk.Tk):
         tk.Label(sidebar, text="建项目监控", bg="#12343b", fg="white", font=("Microsoft YaHei UI", 18, "bold")).pack(anchor="w", padx=22, pady=(28, 4))
         tk.Label(sidebar, text="千川项目自动扩容", bg="#12343b", fg="#b5ced1", font=("Microsoft YaHei UI", 10)).pack(anchor="w", padx=22, pady=(0, 24))
         self.nav_buttons = {}
-        for key, label in (("overview", "总览"), ("accounts", "账户与项目"), ("auth", "授权配置"), ("control", "监控控制"), ("logs", "运行日志")):
+        for key, label in (("overview", "总览"), ("accounts", "账户与项目"), ("cleanup", "项目清理"), ("auth", "授权配置"), ("control", "监控控制"), ("logs", "运行日志")):
             button = tk.Button(sidebar, text=label, anchor="w", relief="flat", borderwidth=0, padx=22, pady=12, bg="#12343b", fg="#d9ecee", activebackground="#1c545b", activeforeground="white", font=("Microsoft YaHei UI", 11), command=lambda item=key: self.show_page(item))
             button.pack(fill="x")
             self.nav_buttons[key] = button
-        tk.Label(sidebar, text="v2.0 本地桌面版", bg="#12343b", fg="#83a5a9", font=("Microsoft YaHei UI", 9)).pack(side="bottom", anchor="w", padx=22, pady=22)
+        tk.Label(sidebar, text=f"v{self.version} 本地桌面版", bg="#12343b", fg="#a8c4c7", font=("Microsoft YaHei UI", 9)).pack(side="bottom", anchor="w", padx=22, pady=(6, 18))
+        self.update_busy = False
+        self.update_results = queue.Queue()
+        self.update_available = None
+        self.update_button = tk.Button(sidebar, text="检查更新", command=self.check_update, anchor="w",
+                                      relief="flat", borderwidth=0, padx=22, pady=9, bg="#1c545b",
+                                      fg="white", activebackground=ACCENT_COLOR, activeforeground="white",
+                                      font=("Microsoft YaHei UI", 10))
+        self.update_button.pack(side="bottom", fill="x")
 
         self.body = tk.Frame(self, bg=WINDOW_COLOR)
         self.body.pack(side="right", fill="both", expand=True)
         self.pages = {}
         self._build_overview()
         self._build_accounts()
+        self._build_cleanup()
         self._build_auth()
         self._build_control()
         self._build_logs()
+
+    def _background_update_check(self):
+        if update_notice.enabled(self.base_dir):
+            self.check_update(manual=False)
+        self.after(update_notice.CHECK_INTERVAL_MS, self._background_update_check)
+
+    def check_update(self, manual=True):
+        if self.update_busy:
+            return
+        if manual and self.update_available:
+            messagebox.showinfo(APP_TITLE, update_notice.instructions(self.base_dir, self.update_available))
+            return
+        self.update_busy = True
+        if manual:
+            self.update_button.config(text="正在检查…")
+        self.update_button.config(state="disabled")
+        threading.Thread(target=self._fetch_update, daemon=True).start()
+        self.after(200, lambda: self._show_update(manual))
+
+    def _fetch_update(self):
+        try:
+            result = (True, update_notice.newer_version(self.version))
+        except (OSError, ValueError, HTTPException, RecursionError):
+            result = (False, None)
+        self.update_results.put(result)
+
+    def _show_update(self, manual):
+        try:
+            ok, latest = self.update_results.get_nowait()
+        except queue.Empty:
+            self.after(200, lambda: self._show_update(manual))
+            return
+        self.update_busy = False
+        if ok:
+            self.update_available = latest
+        label = f"发现新版 {self.update_available}" if self.update_available else "检查更新"
+        self.update_button.config(text=label, state="normal", bg=ACCENT_COLOR if self.update_available else "#1c545b")
+        if manual:
+            if not ok:
+                messagebox.showwarning(APP_TITLE, "暂时无法检查更新，请检查网络后重试。监控不受影响。")
+            elif latest:
+                messagebox.showinfo(APP_TITLE, update_notice.instructions(self.base_dir, latest))
+            else:
+                messagebox.showinfo(APP_TITLE, f"当前版本 {self.version}，暂未发现更新。")
 
     def page_frame(self, key, title, subtitle):
         page = tk.Frame(self.body, bg=WINDOW_COLOR)
@@ -259,6 +354,181 @@ class ManagerApp(tk.Tk):
             self.account_tree.column(column, width=width, anchor="w")
         self.account_tree.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
+    def _build_cleanup(self):
+        page = self.page_frame("cleanup", "项目清理", "只有重建需要新名额时才清理。按账户分别计算，保护本轮待复制的源项目。")
+        policy = self.card(page)
+        policy.pack(fill="x", padx=32, pady=(0, 14))
+        line = tk.Frame(policy, bg=PANEL_COLOR)
+        line.pack(fill="x", padx=16, pady=(12, 5))
+        self.cleanup_label = tk.Label(line, bg=PANEL_COLOR, font=("Microsoft YaHei UI", 12, "bold"))
+        self.cleanup_label.pack(side="left")
+        self.cleanup_toggle = self.action_button(line, "", self.toggle_cleanup)
+        self.cleanup_toggle.pack(side="right")
+        tk.Label(policy, text="满 30 个项目时，按平台创建时间跨组清理最早的 6 个，不足 6 个时按实际数量清理。",
+                 bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 10), wraplength=650, justify="left").pack(anchor="w", padx=16)
+        tk.Label(policy, text="包含正在投放的项目。删除整个项目会影响下属单元，软件无法撤销。",
+                 bg=PANEL_COLOR, fg=DANGER_COLOR, font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", padx=16, pady=(4, 12))
+        card = self.card(page)
+        card.pack(fill="both", expand=True, padx=32, pady=(0, 20))
+        controls = tk.Frame(card, bg=PANEL_COLOR)
+        controls.pack(fill="x", padx=16, pady=(14, 8))
+        tk.Label(controls, text="预览账户", bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
+        self.cleanup_account = ttk.Combobox(controls, state="readonly", width=25, font=("Microsoft YaHei UI", 10))
+        self.cleanup_account.pack(side="left", padx=10)
+        self.cleanup_account.bind("<<ComboboxSelected>>", lambda _event: self.reset_preview())
+        self.preview_button = self.action_button(controls, "只读预览", self.start_preview)
+        self.preview_button.pack(side="left")
+        self.reconcile_button = self.action_button(controls, "核对上次清理", self.review_pending, "#2f6570")
+        self.reconcile_button.pack(side="right")
+        self.cleanup_hint = tk.Label(card, bg=PANEL_COLOR, fg=MUTED_COLOR, anchor="w",
+                                     font=("Microsoft YaHei UI", 9), justify="left", wraplength=665)
+        self.cleanup_hint.pack(fill="x", padx=16, pady=(0, 8))
+        self.cleanup_notice = tk.Label(card, bg=PANEL_COLOR, fg=WARNING_COLOR, anchor="w",
+                                       font=("Microsoft YaHei UI", 9), justify="left", wraplength=665)
+        self.cleanup_notice.pack(side="bottom", fill="x", padx=16, pady=(8, 12))
+        table = tk.Frame(card, bg=PANEL_COLOR)
+        table.pack(fill="both", expand=True, padx=16)
+        self.cleanup_tree = ttk.Treeview(table, columns=("rank", "name", "created", "status"), show="headings", height=6)
+        for key, label, width in (("rank", "顺序", 54), ("name", "项目名称", 315), ("created", "平台创建时间", 178), ("status", "状态", 88)):
+            self.cleanup_tree.heading(key, text=label)
+            self.cleanup_tree.column(key, width=width, minwidth=width, anchor="w", stretch=key == "name")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.cleanup_tree.yview)
+        self.cleanup_tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.cleanup_tree.pack(fill="both", expand=True)
+        self.preview_results = queue.Queue()
+        self.preview_busy = False
+        self.preview_ids = []
+        self.pending = {}
+
+    def selected_account(self):
+        index = self.cleanup_account.current()
+        return self.preview_ids[index] if 0 <= index < len(self.preview_ids) else None
+
+    def reset_preview(self):
+        self.cleanup_tree.delete(*self.cleanup_tree.get_children())
+        hint = "预览只查询，不会创建或删除。未满 30 个时也可查看排序。"
+        if not self.selected_account():
+            hint = "暂无账户。请先保存账户列表，或在授权后完成一次常规扫描。"
+        self.cleanup_hint.configure(text=hint, fg=MUTED_COLOR)
+        self.refresh_cleanup_notice()
+
+    def refresh_cleanup_notice(self):
+        batch = self.pending.get(self.selected_account())
+        self.reconcile_button.configure(state="normal" if batch else "disabled")
+        if batch:
+            text = f"上次清理待核对 · {batch.get('time', '')} · 暂停再次清理该账户。"
+        elif self.pending:
+            text = f"有 {len(self.pending)} 个账户待核对，请选择标注「待核对」的账户。"
+        else:
+            text = "此处显示候选顺序。实际重建时会重新查询，无需手动删除。"
+        self.cleanup_notice.configure(text=text)
+
+    def refresh_cleanup(self):
+        enabled = cleanup.is_enabled(self.base_dir)
+        self.cleanup_label.configure(text="自动清理已开启" if enabled else "自动清理已关闭",
+                                     fg=DANGER_COLOR if enabled else TEXT_COLOR)
+        self.cleanup_toggle.configure(text="关闭自动清理" if enabled else "开启自动清理",
+                                      bg="#2f6570" if enabled else DANGER_COLOR)
+        self.nav_buttons["cleanup"].configure(text="项目清理  ·  已开启" if enabled else "项目清理")
+        current = self.selected_account()
+        problem = None
+        try:
+            self.pending = cleanup.pending_batches(self.base_dir)
+        except cleanup.CleanupError as exc:
+            self.pending = {}
+            problem = str(exc)
+        ids = load_account_ids(self.base_dir)
+        if not ids:
+            ids = [str(row["advertiser_id"]) for row in status_panel.collect_account_status(self.base_dir)["accounts"]
+                   if row.get("advertiser_id")]
+        self.preview_ids = list(dict.fromkeys(ids + list(self.pending)))
+        labels = [f"账户 {n:02}  ·  尾号 {aid[-4:]}" + ("  待核对" if aid in self.pending else "")
+                  for n, aid in enumerate(self.preview_ids, 1)]
+        self.cleanup_account.configure(values=labels)
+        if labels:
+            self.cleanup_account.current(self.preview_ids.index(current) if current in self.preview_ids else 0)
+        else:
+            self.cleanup_account.set("")
+        if current != self.selected_account() or not self.cleanup_hint.cget("text"):
+            self.reset_preview()
+        self.preview_button.configure(state="disabled" if self.preview_busy or not labels else "normal")
+        self.refresh_cleanup_notice()
+        if problem:
+            self.cleanup_notice.configure(text=problem)
+
+    def toggle_cleanup(self):
+        enabling = not cleanup.is_enabled(self.base_dir)
+        if enabling and not messagebox.askyesno(APP_TITLE, CLEANUP_CONFIRM, icon="warning", default="no"):
+            return
+        try:
+            cleanup.set_enabled(self.base_dir, enabling)
+            append_ui_log(self.base_dir, "项目自动清理已开启" if enabling else "项目自动清理已关闭")
+        except OSError:
+            messagebox.showerror(APP_TITLE, "保存清理设置或操作记录失败，请检查目录写入权限。")
+        self.refresh_cleanup()
+
+    def start_preview(self):
+        account = self.selected_account()
+        if self.preview_busy or not account:
+            return
+        if not auth_is_ready(self.base_dir):
+            messagebox.showinfo(APP_TITLE, "请先导入授权。预览不会自动续期或变更授权。")
+            return
+        self.reset_preview()
+        self.preview_busy = True
+        self.preview_button.configure(state="disabled")
+        self.cleanup_account.configure(state="disabled")
+        self.cleanup_hint.configure(text="正在核对项目及待复制源，查询期间可以切换页面…")
+        threading.Thread(target=self._query_preview, args=(account,), daemon=True).start()
+        self.after(150, self._show_preview)
+
+    def _query_preview(self, account):
+        try:
+            result = project_monitor.preview_cleanup(self.base_dir, account)
+        except cleanup.CleanupError as exc:
+            result = str(exc)
+        except Exception:
+            result = "未取得完整列表，请检查网络、账户权限及授权有效期。预览不会刷新授权。"
+        self.preview_results.put((account, result))
+
+    def _show_preview(self):
+        try:
+            account, result = self.preview_results.get_nowait()
+        except queue.Empty:
+            self.after(150, self._show_preview)
+            return
+        self.preview_busy = False
+        self.cleanup_account.configure(state="readonly")
+        self.refresh_cleanup()
+        if account != self.selected_account():
+            self.reset_preview()
+            return
+        if isinstance(result, str):
+            self.cleanup_hint.configure(text=result, fg=DANGER_COLOR)
+            return
+        for n, row in enumerate(result["projects"], 1):
+            self.cleanup_tree.insert("", "end", values=(n, row["name"], row["project_create_time"], project_status(row)))
+        count = result["count"]
+        reason = "未满 30 个" if count < cleanup.LIMIT else "暂无重建" if not result["rebuilds"] else "已满且需要重建"
+        self.cleanup_hint.configure(text=f"{result['time']}  ·  {count} 个项目  ·  {reason}  ·  仅预览，未执行操作", fg=TEXT_COLOR)
+
+    def review_pending(self):
+        account = self.selected_account()
+        batch = self.pending.get(account)
+        if not batch:
+            return
+        names = "\n".join(p["name"] for p in batch.get("projects", []))
+        detail = (f"待重建 {batch['new_name']}\n上次提交的项目如下，结果请以平台为准。\n\n{names}\n\n"
+                  "仅在你已核对后台、确认无需继续等待时解除。解除本身不删除项目，"
+                  "之后重建时可能再次删除最多 6 个项目。确认解除保护？")
+        if messagebox.askyesno(APP_TITLE, detail, icon="warning", default="no"):
+            try:
+                cleanup.acknowledge_batch(self.base_dir, account, batch)
+            except (OSError, cleanup.CleanupError) as exc:
+                messagebox.showerror(APP_TITLE, str(exc))
+            self.refresh_cleanup()
+
     def _build_auth(self):
         page = self.page_frame("auth", "授权配置", "首次使用或更换千川接口时，在这里填写并导入授权。")
         card = self.card(page)
@@ -291,7 +561,7 @@ class ManagerApp(tk.Tk):
         self.action_button(buttons, "启动后台监控", self.start_monitor).pack(side="left")
         self.action_button(buttons, "安全停止", self.stop_monitor, DANGER_COLOR).pack(side="left", padx=10)
         self.action_button(buttons, "立即扫描一次", self.scan_once, "#2f6570").pack(side="left")
-        tk.Label(card, text="立即扫描会按当前规则自动创建达到阈值的项目，请只在确认配置后使用。", bg=PANEL_COLOR, fg=WARNING_COLOR, font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=20, pady=(0, 18))
+        tk.Label(card, text="立即扫描会执行重建。若开启自动清理，还可能删除正在投放的项目。仅查看名单请用「项目清理」的只读预览。", bg=PANEL_COLOR, fg=WARNING_COLOR, font=("Microsoft YaHei UI", 9), wraplength=650, justify="left").pack(anchor="w", padx=20, pady=(0, 18))
         startup = self.card(page)
         startup.pack(fill="x", padx=32, pady=(0, 14))
         tk.Label(startup, text="开机自启", bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=20, pady=(18, 5))
@@ -315,6 +585,8 @@ class ManagerApp(tk.Tk):
         self.log_text.pack(fill="both", expand=True, padx=14, pady=(0, 14))
 
     def show_page(self, key):
+        if key == "cleanup":
+            self.refresh_cleanup()
         for name, page in self.pages.items():
             page.pack_forget()
             self.nav_buttons[name].configure(bg="#12343b")
@@ -330,6 +602,7 @@ class ManagerApp(tk.Tk):
     def refresh_all(self):
         self.refresh_dashboard()
         self.refresh_accounts()
+        self.refresh_cleanup()
         self.refresh_auth_fields()
         self.refresh_logs()
         self.refresh_startup_status()
@@ -337,6 +610,8 @@ class ManagerApp(tk.Tk):
     def auto_refresh(self):
         self.refresh_dashboard()
         self.refresh_accounts()
+        if self.pages["cleanup"].winfo_ismapped():
+            self.refresh_cleanup()
         self.refresh_logs()
         self.after(10000, self.auto_refresh)
 
@@ -388,13 +663,13 @@ class ManagerApp(tk.Tk):
             self.set_text(self.log_text, "\n\n".join(parts) if parts else "暂无日志")
 
     def refresh_startup_status(self):
-        script = self.base_dir / "scripts" / "startup_status.ps1"
+        script = scripts_dir(self.base_dir) / "startup_status.ps1"
         if not script.exists():
             self.startup_status.configure(text="当前软件版未生成开机自启脚本")
             return
         try:
             output = subprocess.check_output(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-BaseDir", str(self.base_dir)], text=True, encoding="utf-8", errors="replace", timeout=12, **hidden_subprocess_kwargs())
-            self.startup_status.configure(text="已启用" if "True" in output else "未启用")
+            self.startup_status.configure(text="已启用" if "_exists=true" in output.lower() else "未启用")
         except (OSError, subprocess.SubprocessError):
             self.startup_status.configure(text="状态读取失败")
 
@@ -426,7 +701,7 @@ class ManagerApp(tk.Tk):
         threading.Thread(target=self._import_auth_worker, daemon=True).start()
 
     def _import_auth_worker(self):
-        script = self.base_dir / "scripts" / "import_qianchuan_auth.ps1"
+        script = scripts_dir(self.base_dir) / "import_qianchuan_auth.ps1"
         command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-BaseDir", str(self.base_dir)]
         try:
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **hidden_subprocess_kwargs())
@@ -483,7 +758,10 @@ class ManagerApp(tk.Tk):
             messagebox.showerror(APP_TITLE, "尚未导入授权。请先在“授权配置”保存并导入授权。")
             self.show_page("auth")
             return
-        if not messagebox.askyesno(APP_TITLE, "立即扫描将按规则创建达到阈值的项目。确认继续？"):
+        detail = "立即扫描将按规则创建达到阈值的项目。"
+        if cleanup.is_enabled(self.base_dir):
+            detail += "已启用自动清理，满额重建可能删除正在投放的旧项目。"
+        if not messagebox.askyesno(APP_TITLE, detail + "确认继续？", default="no"):
             return
         try:
             subprocess.Popen(worker_command(self.base_dir, once=True), cwd=self.base_dir, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), close_fds=True)
@@ -494,7 +772,7 @@ class ManagerApp(tk.Tk):
         self.overview_status.configure(text="已启动一次扫描")
 
     def run_startup_script(self, name, success_text):
-        script = self.base_dir / "scripts" / name
+        script = scripts_dir(self.base_dir) / name
         if not script.exists():
             messagebox.showerror(APP_TITLE, "开机自启脚本不存在。")
             return

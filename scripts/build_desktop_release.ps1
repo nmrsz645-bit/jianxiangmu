@@ -29,7 +29,11 @@ try {
 
     New-Item -ItemType Directory -Path $ReleaseDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $DistDir "建项目监控") -Destination $ReleaseDir -Recurse
-    Copy-Item -LiteralPath (Join-Path $BaseDir "scripts") -Destination (Join-Path $ReleaseDir "scripts") -Recurse
+    $ScriptsDir = New-Item -ItemType Directory -Path (Join-Path $ReleaseDir "scripts")
+    foreach ($File in @("import_qianchuan_auth.ps1", "install_startup.ps1", "probe_qianchuan.ps1",
+            "startup_status.ps1", "uninstall_startup.ps1", "watchdog.bat", "watchdog_loop.bat", "watchdog_mutex.ps1")) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $File) -Destination $ScriptsDir.FullName
+    }
     Copy-Item -LiteralPath (Join-Path $BaseDir "release_template\使用说明.txt") -Destination $ReleaseDir
     Copy-Item -LiteralPath (Join-Path $BaseDir "release_template\version.json") -Destination $ReleaseDir
     Write-Host "release_dir=$ReleaseDir"

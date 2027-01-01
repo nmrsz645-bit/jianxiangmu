@@ -1,11 +1,50 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from app import manager_gui as gui
+from app import project_cleanup
 from app.manager_gui import auth_import_succeeded, auth_is_ready, clear_scan_cache, extract_callback, extract_setting, load_account_ids, save_account_ids, save_interface_settings
 
 
 class ManagerGuiTests(unittest.TestCase):
+    def test_packaged_paths_use_scripts_and_version_beside_app_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app = root / "建项目监控"
+            app.mkdir()
+            (root / "scripts").mkdir()
+            (root / "version.json").write_text('{"version":"2.0.7"}', encoding="utf-8")
+            with patch.object(gui.sys, "frozen", True, create=True):
+                self.assertEqual(gui.scripts_dir(app), root / "scripts")
+                self.assertEqual(gui.application_version(app), "2.0.7")
+                (app / "scripts").mkdir()
+                self.assertEqual(gui.scripts_dir(app), app / "scripts")
+
+    def test_preview_label_and_toggle_describe_actual_risk(self):
+        self.assertEqual(gui.project_status({"status_first": "PROJECT_STATUS_ENABLE"}), "已启用")
+        self.assertEqual(gui.project_status({"status_first": "PROJECT_STATUS_DISABLE"}), "已暂停")
+        self.assertEqual(gui.project_status({"status_first": "PROJECT_STATUS_DONE"}), "已结束")
+        self.assertEqual(gui.project_status({}), "未知")
+        self.assertIn("30", gui.CLEANUP_CONFIRM)
+        self.assertIn("6", gui.CLEANUP_CONFIRM)
+        self.assertIn("正在投放", gui.CLEANUP_CONFIRM)
+
+    def test_declining_switch_keeps_it_disabled(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            from types import SimpleNamespace
+            from unittest.mock import Mock
+            form = SimpleNamespace(base_dir=Path(temp_dir), refresh_cleanup=Mock())
+            with patch.object(gui.messagebox, "askyesno", return_value=False):
+                gui.ManagerApp.toggle_cleanup(form)
+            self.assertFalse(project_cleanup.is_enabled(temp_dir))
+            with patch.object(gui.messagebox, "askyesno", return_value=True):
+                gui.ManagerApp.toggle_cleanup(form)
+            self.assertTrue(project_cleanup.is_enabled(temp_dir))
+            gui.ManagerApp.toggle_cleanup(form)
+            self.assertFalse(project_cleanup.is_enabled(temp_dir))
+
     def test_extract_settings_supports_line_below_values(self):
         text = "APP_ID\ntest-app-id\nSecret\ntest-secret-value\n"
         self.assertEqual(extract_setting(text, "APP_ID"), "test-app-id")

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$TaskName = "OceanEngineProjectMonitor",
     [string]$BaseDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 )

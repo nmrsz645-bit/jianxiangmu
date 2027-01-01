@@ -1,8 +1,8 @@
 # 建项目监控交接文档
 
-本文档对应 `v2.0.6` 发布线。权威代码版本由 `main` 与 `v2.0.6` tag 指向的提交决定；接手时先运行 `git fetch --tags origin`、`git status --short --branch` 和 `git show --no-patch v2.0.6`，不要仅凭 EXE 修改时间或目录名称判断版本。
+**当前版本 2.0.7**。获取源码请从 [main](https://github.com/nmrsz645-bit/jianxiangmu) 克隆，复现该版本时核对 tag `v2.0.7`。接手先读 README、AGENTS、本文和[发布指南](docs/RELEASE-GUIDE.md)，再核对工作树、远端和[公开更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。本机交付物与验收范围见[版本记录](docs/releases/2.0.7.md)。
 
-新 Windows 接手、构建、GitHub Release、手工升级与网站发布边界的操作说明见 [docs/RELEASE-GUIDE.md](docs/RELEASE-GUIDE.md)。
+**原有 2.0.5 用户**应在原电脑安全停止后台、退出窗口后，双击最外层 `Start.cmd` 并选择「是」。外层独立更新器负责安装，授权、账户、日志和队列留在本机。不要给使用者发 app.zip 或让其用新装包覆盖工作目录。2.0.6 独立版的手工处理见[升级说明](docs/RELEASE-GUIDE.md#manual)。
 
 ## 1. 用途、边界与架构
 
@@ -17,7 +17,12 @@
 | 位置 | 作用 |
 | --- | --- |
 | `app/manager_gui.py` | Tkinter 界面、授权和账户输入、启动/停止 worker、开机自启操作。冻结后的 EXE 从自身目录作为数据根目录。 |
+| `app/update_notice.py` | 只读查询公开清单，比较版本和提示原目录操作。不会调用安装器、访问账户或改写授权。 |
+| `tools/pack_release.py` | 固定公开原版启动器，生成白名单程序包、完整包、逐文件 SHA-256 清单。 |
+| `tools/check_upgrade.py` | 使用公开 2.0.5 全新隔离副本，检查提示、选择、17 个本地测试文件和升级备份。 |
+| `tools/publish_oss.py` | stage 上传版本对象，verify 读回核验，activate 备份清单并切换旧客户端入口。 |
 | `app/project_monitor.py` | 千川 HTTP 客户端、项目组/尾缀规则、项目与单元创建、失败队列、worker CLI。默认扫描间隔 600 秒、失败重试间隔 180 秒。 |
+| `app/project_cleanup.py` | 30 个项目触发上限，每批最多 6 个。负责候选排序、本机开关、扫描互斥、待核对记录和清理复查。 |
 | `app/status_panel.py` | 读取本机扫描快照、失败队列和日志，识别 worker 进程并生成状态数据。 |
 | `scripts/import_qianchuan_auth.ps1` | 从本机接口文本读取授权信息、换取 Token，并将结果写入被忽略的 `config/` 与 `data/`。只能由当前使用者在本机运行。 |
 | `scripts/probe_qianchuan.ps1` | 授权导入过程调用的千川 API 探测和本机状态写入。 |
@@ -29,20 +34,20 @@
 
 ## 3. 环境、启动、测试与构建
 
-经本轮验证的环境是 Windows、Python `3.13.15`、pytest `9.2.0`、PyInstaller `6.22.3`。应用运行时只使用 Python 标准库；开发依赖为 pytest 和 PyInstaller。
+经本轮验证的环境是 Windows、Python `3.13.17`、pytest `9.2.0`、PyInstaller `6.22.3`。应用运行时只使用 Python 标准库，开发依赖为 pytest 和 PyInstaller。
 
 ```powershell
 py -3.13 -m venv .venv
-.\\.venv\\Scripts\\python.exe -m pip install -r requirements-dev.txt
-.\\.venv\\Scripts\\python.exe -m pip check
-.\\.venv\\Scripts\\python.exe -m pytest -q
-.\\.venv\\Scripts\\python.exe app\\manager_gui.py
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe app\manager_gui.py
 
-$env:PATH = "$PWD\\.venv\\Scripts;$env:PATH"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build_desktop_release.ps1
+$env:PATH = "$PWD\.venv\Scripts;$env:PATH"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_desktop_release.ps1
 ```
 
-本轮针对发布线运行的测试结果为 `39 passed`。GitHub Actions 在推送到 `main` 或向 `main` 提交 PR 时，会使用 Windows + Python 3.13 运行同一测试命令并在 Runner 临时目录执行构建。该工作流不部署、不发布到下载站，也不改线上更新清单。
+2.0.7 发布前本地 116 项测试及 33 个子测试通过。2.0.7 增加了离线业务测试、异常恢复测试、窗口与接口验证，详见 [项目清理与验收](docs/PROJECT-CLEANUP.md)。GitHub Actions 在推送到 `main` 或向 `main` 提交 PR 时，会使用 Windows + Python 3.13 运行同一测试命令并在 Runner 临时目录执行构建。工作流不会发布或修改线上更新清单。
 
 ## 4. 本机安全配置与获取方式
 
@@ -60,25 +65,27 @@ APP_ID、Secret 和完整回调地址只能由有权管理该千川/OceanEngine 
 
 以下路径永远不应被读取、打印、提交、上传、打进 Release 或在升级时覆盖：`config/`、`data/`（尤其 `tokens.json`、失败队列、扫描快照）、`logs/`、根目录及 `release_template/` 中的 `千川接口.txt`、`账户ID.txt`、`项目名称.txt`。任何创建项目请求/响应日志也可能含业务信息。
 
-## 5. 发布与升级流程
+## 5. 以后怎样发布，如何确认旧用户收得到
 
-1. 从干净工作树确认 `main`、`origin/main` 和版本文件；不要覆盖他人未提交的改动。
-2. 使用 Python 3.13 创建 `.venv`，安装 `requirements-dev.txt`，执行完整测试和 `pip check`。
-3. 审查 Git 已跟踪文件、历史变更和候选包，确认没有凭据、真实账户/业务数据、浏览器资料或私密文件。
-4. 执行 `scripts/build_desktop_release.ps1`，并检查候选目录至少包含 `建项目监控/建项目监控.exe`、`建项目监控/_internal/`、`scripts/`、`使用说明.txt`、`version.json`。
-5. 在无真实授权的隔离目录做受控启动检查；构建或启动失败必须如实记录，不得把未验证包标为可运行。
-6. 用 SHA-256 记录整个 ZIP 附件校验值。仅在源码提交、tag、测试、包内容和附件都对应同一版本后创建 GitHub Release。
-7. 升级已安装客户端时只替换程序、`_internal/`、脚本和说明；保留用户的私密目录和根目录配置文本。不得静默替换旧 Release、发布包、线上更新清单或下载站内容。
+1. 开发分支修改 `release_template/version.json`、说明和业务测试。核对数据保护、新版本号和程序路径，在独立目录完成构建。发布 CLI 登录只用当前电脑授权的官方工具。不要提交或输出凭据。
+2. 按[完整命令](docs/RELEASE-GUIDE.md)运行 `tools/pack_release.py`，固定使用公开原版 2.0.5 ZIP 中的启动层。`jian-xiang-mu-<版本>.zip` 给新用户，`app.zip` 给更新器，二者不能互换。包外保留 SHA256SUMS.txt 和 latest.json。
+3. 明确授权后用 `stage` 写入阿里云 OSS 版本目录，先用 `tools/check_upgrade.py` 在隔离副本分别验证拒绝和接受，确认资料与备份。查看原机以外的独立新装目录能否从最外层启动。
+4. 用已审查的提交更新 GitHub main，确认 Windows CI，创建新 tag 和 Release，上传完整包及校验文件。同步独立下载站的建项目监控卡片，校验线上附件。发布到 GitHub 不会自动修改 OSS。
+5. 最后用 `activate` 比对旧清单 SHA-256 并备份后更新 `updates/jian-xiang-mu/latest.json`。用 `verify` 和 `check_upgrade.py --live` 再查一次。只有正式入口能被原版 2.0.5 识别才说明旧用户具备收取条件。已经运行的 2.0.5 不会主动轮询。
+6. 2.0.7 完整版还能在界面左下角检查更新。开关启用时窗口启动约 15 秒后及每 6 小时只读检查。发现新版只显示提示，安装时仍由原 Start.cmd 拉起确认框。开机自启 worker 不负责安装。
+7. 升级后可能生成 `app.previous`，包含旧授权和历史数据，必须按私密文件处理。回滚不得覆盖已经更新的 Token、账户、失败队列及清理保护。版本回退不能撤销平台删除。
 
 ## 6. 已完成、未完成与已知限制
 
-已完成：源码测试、Release 构建脚本、GitHub Actions 验证工作流、`v2.0.6` 文档和安装包发布流程。本轮删除了内置账户 ID，并用测试保证未配置账户时不会再自动使用源码中的账户。
+2.0.7 新增“项目清理”页。用户点击“开启自动清理”并确认后才启用。先用只读预览核对项目名、创建时间和状态。删除的对象是当前账户的项目，按真实创建时间跨组排序，包含启用中的项目。保留原有 88 单元重建及最新单元复制逻辑。授权、自启脚本兼容与 EXE 同级或包根的 `scripts` 目录。
 
-未完成或需人工处理：本轮不使用真实授权，因此未对真实千川 API 做端到端创建验证；旧客户端升级到本版本仍需要在隔离副本上做一次保留用户数据的实际升级回读验证。若账户达到千川项目数上限，程序只记录失败，不会自动删除项目。
+此前经单独授权在旧机只读核对过平台项目列表字段和排序。本次开发不接入实盘，未验证真实删除权限、名额释放延迟、真实重建或旧电脑就地升级。部署前应由有权操作的人核对名单与权限，未经明确授权不得安装上线或执行删除。
 
-已知运行限制：本版 EXE 没有商业代码签名，Windows 可能显示 SmartScreen 提示；不要通过关闭系统安全功能规避。失败队列 JSON 损坏时，程序会将原文件改名为带时间戳的 `.bad` 文件并重建空队列。日志默认清理 72 小时前的文件。
+未签名的 EXE 可能触发 SmartScreen。同目录扫描锁不能跨电脑或不同目录协调，请勿同时运行多份程序清理同一账户。自动清理打开时，失败队列损坏会阻止清理，保留原文件供本机核对。关闭时沿用旧版损坏文件备份机制。日志默认清理 72 小时前的文件，待核对记录不随日志清理。
 
 ## 7. 后续修改入口
+
+修改清理或防重复逻辑时，先看 `app/project_cleanup.py`、`prepare_rebuild`、`preview_cleanup` 和 `tests/test_project_cleanup.py`。禁止把候选名单写死。禁止直接按错误文本删除、按单元数排序、将删除 POST 放入通用重试或把真实客户数据写入测试。
 
 - 修改项目命名、阈值、重试或 API 调用：从 `app/project_monitor.py` 和对应 `tests/test_project_monitor.py` 开始；先写失败测试。
 - 修改桌面界面或本机配置校验：从 `app/manager_gui.py` 和 `tests/test_manager_gui.py` 开始。

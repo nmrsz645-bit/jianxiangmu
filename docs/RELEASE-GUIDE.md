@@ -1,106 +1,153 @@
-# 新 Windows 接手、更新与发布指南
+# 建项目监控的接手、发布和原地升级
 
-本指南只描述 `nmrsz645-bit/jianxiangmu` 已存在并经源码核对的流程。当前正式发布线为 `main` + GitHub Release/tag；`v2.0.6` 是现有正式 Release。不要把一次 `git push` 误认为客户端已经更新：本项目的 GitHub Actions 只测试和在 Runner 临时目录构建，不会上传安装包、部署网站、写 OSS 或修改任何线上更新清单。
+适用于 2.0.7 及后续仍兼容原更新器的 Windows 发布。先看 [HANDOFF.md](../HANDOFF.md) 和 [2.0.7 验收记录](releases/2.0.7.md)。本页命令使用 PowerShell，上一条命令失败时停下排查。生产上传、发布以及真实电脑安装各自需要对应的明确授权。不要把旧指令视作新一次发布的授权。
 
-## 1. 分支与新机器接手
+## 先弄清三条入口
 
-正式源码以 `main` 为准；对功能或发布流程的实验应在主题分支或 Pull Request 进行。向 `main` 推送会触发 `.github/workflows/tests.yml` 的 Windows + Python 3.13 测试和临时构建，成功并不自动创建 Release。新电脑只从 GitHub 克隆源码或从对应 GitHub Release 下载完整安装包，不从旧电脑复制任何文件。
+| 使用方 | 实际入口 | 发布完成的证据 |
+| --- | --- | --- |
+| 已装 2.0.5 的电脑 | 原目录 `Start.cmd` 调用 `updater/UpdateAgent.exe`，读取[固定更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json) | 未改配置的公开 2.0.5 副本收到新版本，选择「是」后校验 998 个程序文件（2.0.7）及全部测试资料 |
+| 新装用户 | [软件下载中心](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu) 的静态卡片，下载完整 ZIP | 线上页面查到正确版本，点击对应链接的下载文件与发布包哈希相同 |
+| 维护人员、备用下载 | [源码](https://github.com/nmrsz645-bit/jianxiangmu) 的 main、版本 tag、[GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases) | main 工作流通过，tag 指向该次构建提交，公开附件可下载并校验 |
+
+只发布 GitHub Release 不会通知 2.0.5。历史 2.0.6 就曾出现这种情况。发布时先上传版本目录，再测试、发布源码与完整包、同步网站，最后才切换固定清单。
+
+## 1. 在新 Windows 接手
+
+开发只需 Git 和 Python 3.13。发布还要有 GitHub CLI、阿里云 CLI 及其 ossutil 插件。使用各自官方登录流程，选择有目标仓库与对应 OSS 对象写权限的本机身份。不要向交接人索取访问密钥，也不要打印登录令牌。没有权限时仍可以构建和测试。
 
 ```powershell
+git --version
+py -3.13 -V
+# 缺什么才安装什么。安装后重新打开终端。
 winget install --id Git.Git -e
 winget install --id Python.Python.3.13 -e
-
+Set-Location ([Environment]::GetFolderPath('Desktop'))
 git clone https://github.com/nmrsz645-bit/jianxiangmu.git
-cd jianxiangmu
-git fetch --tags origin
+Set-Location .\jianxiangmu
 git status --short --branch
+git fetch origin --tags
 git log -1 --oneline
-git show --no-patch v2.0.6
-```
-
-本轮实际验证的工具版本为 Git `2.53.0.windows.3` 与 Python `3.13.15`。系统默认 `python` 可能仍指向其他版本，因此所有开发、测试和构建命令都应使用本仓库的 Python 3.13 虚拟环境：
-
-```powershell
+git show --no-patch v2.0.7
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe app\manager_gui.py
 ```
 
-`app\project_monitor.py --help` 当前提供 `--base-dir`、`--threshold`、`--interval`、`--root-account`、`--once` 和 `--dry-run`。这些是本地 worker 参数，不是发布或上传参数。
+若没有 py 启动器，可用 `& "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe" -m venv .venv`。已有项目先检查未提交的改动，勿用新克隆、强制重置或版本包覆盖。新电脑如需实际运行，使用者本人在软件内重新授权并设置账户，开发和升级测试只用空目录与无效标记。
 
-## 2. 可迁移与不可迁移的数据
+## 2. 确定版本，测试并构建
 
-可迁移的只有 Git 源码和 GitHub Release 中的程序文件。每台电脑都必须由当前使用者在程序“授权配置”中重新完成授权并按需填写账户 ID。
-
-严禁复制、上传、提交或把以下内容打进安装包：`config/`、`data/`、`logs/`、`千川接口.txt`、`账户ID.txt`、`项目名称.txt`、`tokens.json`、`.env`、浏览器登录态、Cookie、DPAPI 保护的数据、浏览器 Profile、真实回调地址、任何 Token/Secret 或业务数据。仓库没有用于导出或导入这些资料的安全迁移脚本；不要自行发明迁移方式。
-
-## 3. 修改版本与构建完整包
-
-版本的唯一源码位置是 `release_template\version.json` 的 `version` 字段。变更正式版本时，先在干净工作树更新该字段以及与版本有关的说明，再重新测试和构建；不得仅修改 EXE 文件名或 Release 标题来伪造版本。
-
-现有构建脚本只有 `scripts\build_desktop_release.ps1`，可选参数仅为 `-OutputDir`。它生成完整目录 `release\建项目监控-<version>`，并复制 `建项目监控\建项目监控.exe`、`建项目监控\_internal\`、`scripts\`、`使用说明.txt` 与 `version.json`。没有增量包、补丁包或差分包生成器。
+创建工作分支。更新 `release_template/version.json`、使用说明、README、HANDOFF 和该版本说明，使用三段数字且高于现有 GitHub 与线上清单版本。保持旧更新协议、启动目录和原机数据位置。每次用新的构建目录，以下变量供后续各段复用。
 
 ```powershell
-$env:PATH = "$PWD\.venv\Scripts;$env:PATH"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_desktop_release.ps1
+$ErrorActionPreference = 'Stop'
+$repo = 'nmrsz645-bit/jianxiangmu'
+$py = (Resolve-Path '.\.venv\Scripts\python.exe').Path
+$env:Path = "$PWD\.venv\Scripts;$env:Path"
+$v = (Get-Content .\release_template\version.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+$r = Join-Path $PWD ("release\publish-$v-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $r | Out-Null
+$out = Join-Path $r 'production'
+$old = Join-Path $r 'old205.zip'
+$oss = 'https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com'
+$live = "$oss/updates/jian-xiang-mu/latest.json"
+$full = "jian-xiang-mu-$v.zip"
+Invoke-WebRequest -UseBasicParsing "$oss/downloads/packages/jian-xiang-mu-2.0.5.zip" -OutFile $old
+Invoke-WebRequest -UseBasicParsing $live -Headers @{'Cache-Control'='no-cache'} -OutFile "$r\before.json"
+$before = (Get-FileHash "$r\before.json" -Algorithm SHA256).Hash
+(Get-Content "$r\before.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
 
-# 只在确认同名 ZIP 不存在时执行；压缩包根目录应为上述五类交付文件。
-Compress-Archive -Path .\release\建项目监控-<version>\* -DestinationPath .\release\建项目监控-<version>.zip -CompressionLevel Optimal
-Get-FileHash .\release\建项目监控-<version>.zip -Algorithm SHA256
+& $py -m pip check
+if ($LASTEXITCODE) { throw '依赖检查失败' }
+& $py -m pytest -q
+if ($LASTEXITCODE) { throw '测试失败' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_desktop_release.ps1 -OutputDir "$r\build"
+if ($LASTEXITCODE) { throw '构建失败' }
+$notes = '请先安全停止后台并退出旧窗口，仍在运行时选否。保留本机授权、账户和运行数据。' # 追加本次真实变化和重要风险
+& $py .\tools\pack_release.py --build "$r\build\建项目监控-$v" --shell $old --output $out --notes $notes
+if ($LASTEXITCODE) { throw '打包失败' }
+& $py .\tools\pack_release.py --verify --shell $old --output $out
+if ($LASTEXITCODE) { throw '包校验失败' }
+Get-Content "$out\SHA256SUMS.txt"
 ```
 
-构建脚本会拒绝覆盖已有同版本目录。不要通过删除未知旧包来绕过该保护；请使用新的干净构建目录或先明确确认旧包的归属和可回滚性。
+`scripts/build_desktop_release.ps1` 的输出是独立目录，供开发验证。`tools/pack_release.py` 只接受校验值固定的公开 2.0.5 原包作为启动器来源，只复用 Start.cmd、Start-App.cmd、UpdateAgent.exe、enabled.flag 和公开更新器元数据。历史包校验值改变时先核对来源，不能改为任意本机安装目录。
 
-## 4. 实际客户端更新方式
+| 产物 | 内容和用途 |
+| --- | --- |
+| `jian-xiang-mu-<版本>.zip` | 给人下载的完整包。根为 Start.cmd、updater、app、使用说明.txt。程序与版本都在 app 内 |
+| `app.zip` | 只供 UpdateAgent 使用。根为 建项目监控.exe、_internal、scripts、Start-App.cmd、version.json，不套 app 目录。禁止在 EXE 旁放使用说明，程序会查找本机接口文本 |
+| `latest.json` | notes、url、version、files、sha256。files 是相对 app 的每个文件的 SHA-256 映射，路径用正斜杠。url 指向该版 app.zip |
+| `SHA256SUMS.txt` | 整包、app.zip 和清单的 SHA-256，供独立核验 |
 
-截至本指南提交时，源码中不存在自动更新客户端、更新 manifest、OSS bucket/key、catalog、下载站发布脚本或增量更新协议。可行且已验证的交付方式只有：上传完整 ZIP 到同版本 GitHub Release，然后由使用者手工解压并替换程序文件。
+严禁从使用过的安装目录、app.previous 或其他电脑打包。不得上传 config、data、logs、千川接口.txt、账户ID.txt、项目名称.txt、Token、真实回调地址、浏览器资料、账户快照或任何私密内容。发布工具在 tools 下，不随桌面包分发。PyInstaller 构建可能产生不同哈希，已验证的原包应贯穿同一次发布。
 
-未来创建新版本 Release 的顺序如下。第 5 步是有权限的发布者在确认前四步后执行的生产动作，本轮文档更新未执行该命令。
+## 3. 上传版本目录并在 2.0.5 上验收
 
-1. 在主题分支或干净的 `main` 工作树完成代码/文档，审查已跟踪文件和候选包，排除私密数据。
-2. 使用 Python 3.13 虚拟环境运行 `.\\.venv\\Scripts\\python.exe -m pytest -q` 与 `.\\.venv\\Scripts\\python.exe -m pip check`，再执行构建和 SHA-256 核验。
-3. 确认 `version.json`、ZIP 名称、Release tag 和提交描述使用同一新版本号；不要覆盖已有 tag 或旧 Release 附件。
-4. 普通提交并推送源码与新 tag；推送后确认 GitHub Actions 测试和临时构建完成。
-5. 使用已登录且有仓库 Release 权限的 GitHub CLI 上传已核验 ZIP，例如：
+以下阶段开始写入公网，须已得到发布授权。先核实当前已登录的官方 CLI、有权限的 GitHub 账号和正确的 OSS 目标。CLI 不在 PATH 时用程序完整路径。阿里云子命令可加 `--aliyun <CLI路径> --profile <本机已授权配置名>`，不要把本机配置名或密码写回仓库。
 
 ```powershell
-gh release create v<version> .\release\建项目监控-<version>.zip --repo nmrsz645-bit/jianxiangmu --title "建项目监控 <version>" --verify-tag --notes "SHA-256: <hash>"
+gh auth status
+aliyun version
+aliyun ossutil version
+& $py .\tools\publish_oss.py stage --shell $old --output $out
+if ($LASTEXITCODE) { throw '版本对象上传或读回失败' }
+& $py .\tools\check_upgrade.py --shell $old --output $out --choice decline
+if ($LASTEXITCODE) { throw '暂不更新测试失败' }
+& $py .\tools\check_upgrade.py --shell $old --output $out --choice accept
+if ($LASTEXITCODE) { throw '原地更新测试失败' }
 ```
 
-当前 `v2.0.6` 的完整包在 GitHub Release 中；其校验值以 Release 说明和 `Get-FileHash` 的一致结果为准。GitHub Release 是本项目当前唯一的已验证发布目标，不是 OSS 或网站 catalog 的替代实现。
+1. `stage` 只创建固定 bucket `luotuoruanjiangengx`（北京区域）下 `updates/jian-xiang-mu/<版本>/` 的 app.zip、latest.json、SHA256SUMS.txt 和 `downloads/packages/jian-xiang-mu-<版本>.zip`，逐一通过 HTTPS 下载比对。内容相同可重跑，版本路径冲突必须停止。此时原机仍读旧清单。
+2. `check_upgrade.py` 每次解压一个全新的公开 2.0.5 到专用临时目录。预验收只在这个副本把清单指向版本目录。看清弹窗中的版本，第一次选「否」，第二次选「是」，确认完成。工具检查 17 个无效标记、程序哈希和 app.previous 备份。拒绝更新时也必须实际看到提示才能算通过。任何失败均不得切换线上清单。
+3. 独立下载完整包，核对 SHA-256，解压到全新目录。从 Start.cmd 启动，核对标题版本、项目清理默认关闭、账户未配置和正常退出。不得在生产客户端试验、导入授权、点击立即扫描或实际删除。确认组件可用后提交审核过的变动。升级时使用原版启动器，不能要求旧版支持新开发的协议。
 
-## 5. 网站与下载站边界
+## 4. 同步 GitHub、下载站
 
-本仓库不包含网站静态 `index.html`、下载卡片 ID、运行时 catalog/manifest 字段，因而不能在这里配置或验证下载站映射。也不要据此推断存在 OSS bucket/key 或自动更新端点。
-
-共享网站由另一个会话维护；其通用发布指南已在 [PUBLISHING.md](https://github.com/nmrsz645-bit/software-download-center/blob/docs-cross-pc-handoff/docs/PUBLISHING.md) 的 `docs-cross-pc-handoff` 分支核验可读，相关锚点为 `#website`、`#catalog`、`#client-update`、`#verify-rollback` 与 `#credentials`。该分支当前含静态 `index.html`、`CNAME`、该指南和一个与本项目无关的更新专用目录；没有可供本项目复用的统一 catalog。
-
-本轮在该分支的 `index.html` 中未找到建项目监控、`jianxiangmu` 或 `jian-xiang-mu` 映射，因此当前没有本项目下载卡片 ID、卡片字段、运行时 manifest 字段或网站侧更新对象可填写。网站维护者将来必须按其指南在实际读取的位置单独添加本项目版本、GitHub Release 下载地址与 SHA-256；本项目仓库不提供该动作的脚本或凭据。在该映射实际提交并验证前，不得把本项目 GitHub Release 假定为已出现在下载站。本轮未修改网站仓库、OSS、catalog 或生产下载页。
-
-## 6. 发布后验证、手工升级与回滚
-
-发布后必须从 GitHub 远端核验 tag 指向预期提交、Release 不是 draft、附件名称/大小/SHA-256 已上传。随后在隔离目录下载 ZIP 并检查 `version.json`，再验证哈希：
+只暂存本次审核过的源码和文档，查清 Git 差异、测试、构建与发布包的一致性。不要提交虚拟环境、安装包、个人备份和私密数据。按仓库方式让已审查提交进入 main。GitHub Actions 只测试和临时构建。确认成功后再打新标签，禁止覆盖现有标签、修改历史附件或强制推送。
 
 ```powershell
-Get-FileHash .\jianxiangmu-monitor-<version>-windows.zip -Algorithm SHA256
+git fetch origin --tags
+if ($LASTEXITCODE -or (git status --porcelain) -or ((git rev-parse HEAD) -ne (git rev-parse origin/main))) { throw '先核对工作树和远端 main' }
+$commit = git rev-parse HEAD
+gh run list --repo $repo --commit $commit --workflow tests.yml
+# 确认该提交对应 Windows 工作流已成功，发布说明写到下面的 notes.md。
+git tag -a "v$v" HEAD -m "建项目监控 $v"
+if ($LASTEXITCODE) { throw '不可覆盖已有标签' }
+git push origin "refs/tags/v$v"
+if ($LASTEXITCODE) { throw '标签未上传' }
+gh release create "v$v" "$out\$full" "$out\SHA256SUMS.txt" --repo $repo --verify-tag --title "建项目监控 $v" --notes-file "$r\notes.md"
+if ($LASTEXITCODE) { throw 'GitHub Release 失败' }
+gh release download "v$v" -R $repo --pattern $full --dir "$r\github"
+if ($LASTEXITCODE -or (Get-FileHash "$r\github\$full").Hash -ne (Get-FileHash "$out\$full").Hash) { throw 'GitHub 附件异常' }
 ```
 
-在没有真实授权的隔离目录中启动 EXE，确认界面可存活后受控退出；不要在该检查中导入任何账户、Secret 或浏览器资料。真实千川 API 的授权、扫描和创建行为必须由有权使用者另行验证。
+发布说明写清功能影响、风险、是否默认启用、原机升级步骤、完整 ZIP 的文件名及 SHA-256。GitHub 自动生成的源码包不含 EXE。若本机只登录了 Git Credential Manager，Git 可通过现有身份推送。Release 用已授权的 GitHub CLI 或官方仓库发布工具，严禁打印或提交凭据。
 
-升级已安装客户端时，先关闭后台监控并备份原有程序文件，然后只替换 `建项目监控\建项目监控.exe`、`建项目监控\_internal\`、`scripts\`、`使用说明.txt` 和 `version.json`。保留本机的 `config/`、`data/`、`logs/` 与根目录用户配置文本。若新包不能启动，停止其进程并恢复先前验证过的完整程序文件，同时仍保留这些私密目录；不要用旧包覆盖用户授权或运行数据。
+下载站是独立的 [software-download-center](https://github.com/nmrsz645-bit/software-download-center) 仓库。用干净的 main，检查是否有其他人已更新。只改 `index.html` 的 `#jian-xiang-mu-download`、`#jian-xiang-mu-version` 和 `#finder-info-jian-xiang-mu` 校验链接。下载地址为 `$oss/downloads/packages/$full`，校验地址为 `$oss/updates/jian-xiang-mu/$v/SHA256SUMS.txt`。卡片从详情的 .meta 提取版本，不必修改 finder.js。审查差异再推送，等 Pages 生效。线上用“建项目”“千川”搜索，核对版本和下载哈希。旧 bucket 根目录或 downloads 内的历史 catalog.json 未被该页面或旧更新器读取，无需改动其他产品清单。
 
-## 7. 权限与凭据
+## 5. 最后切换旧客户端正式入口
 
-源码推送和 Release 上传需要仓库内容写入与 Release 权限；在本机只可通过 `gh auth status` 确认登录状态，不得输出或复制访问 Token。当前 GitHub Actions 工作流不引用仓库 Secrets，也不含 OSS 凭据名称。
+只在前面均通过后执行。确认没有其他维护者同时发布。`activate` 会验证所有远程版本对象、旧清单哈希和版本递增，先在 `$r\channel-backups` 备份公开旧清单并再次核对，再写固定 latest.json。检查与 PUT 之间没有分布式锁，必须避免并发写入。
 
-应用运行所需的 APP_ID、Secret、完整回调地址和账户 ID 由当前使用者从自己有权管理的千川/OceanEngine 应用和授权流程取得，并只在本机 GUI 中填写。它们不是 GitHub 发布凭据，也不能被写入 README、HANDOFF、Release notes、测试样例或网站内容。
+```powershell
+& $py .\tools\publish_oss.py activate --shell $old --output $out --expected-live-sha256 $before
+if ($LASTEXITCODE) { throw '切换失败或结果不确定，先查线上内容，勿盲目重试' }
+& $py .\tools\publish_oss.py verify --shell $old --output $out
+if ($LASTEXITCODE) { throw '线上版本对象异常' }
+& $py .\tools\check_upgrade.py --shell $old --output $out --live --choice decline
+if ($LASTEXITCODE) { throw '正式渠道暂不更新测试失败' }
+& $py .\tools\check_upgrade.py --shell $old --output $out --live --choice accept
+if ($LASTEXITCODE) { throw '正式渠道旧版升级失败' }
+```
 
-## 8. 已知缺项与未验证事项
+`--live` 不修改 2.0.5 的公开配置，实际请求固定 HTTPS 清单。验收检查版本弹窗及接受后的文件。完成后在交接记录写明提交、测试范围、下载结果、线上清单、隔离验收和真实电脑是否已安装。未经明确授权不远程关闭客户机或替用户选择更新。
 
-- 没有自动更新、增量包、manifest、OSS/cdn 发布脚本或可验证的网站卡片配置。
-- 本轮没有执行任何生产上传命令、OSS 操作、网站修改或线上更新清单修改。
-- 共享网站通用指南已可读，但 `index.html` 中尚无本项目映射；卡片字段、catalog 和客户端更新对象均不存在且未验证。
-- 本项目未在真实授权下做端到端扫描/创建验证；Release GUI 只能在无授权隔离环境进行受控启动检查。
-- EXE 尚未使用商业代码签名，Windows 可能显示 SmartScreen 提示；不得通过关闭系统防护规避。
+<a id="manual"></a>
+## 6. 用户现场操作、排障和回退
+
+- **原机 2.0.5**。先安全停止后台，等当前扫描结束并退出所有窗口。在同一安装目录双击最外层 Start.cmd。确认更新后核对标题、授权状态、账户范围及默认关闭的清理开关。检查无误再由使用者按需启动后台。旧文件夹名称可能仍带 2.0.5，实际版本看 app/version.json 和窗口标题。
+- **没有提示**。先确认原版外层 Start.cmd、updater/UpdateAgent.exe、updater/enabled.flag 和版本文件存在，网络能访问固定清单，版本号更高。直接打开 EXE、app/Start-App.cmd、登录自启 worker 或一直不退出的 2.0.5 不会检查。若用户主动禁用，不要擅自重新开启。2.0.7 的界面只读取版本并提示，不主动安装。
+- **独立 2.0.6 桌面包**。没有外层更新器时，先停稳，原机做好受控备份并核对目录。保留原 EXE 所在目录中的所有私密文件，按原布局只更新 EXE、_internal 和包根 scripts、version.json、说明。不要把完整包的 app 解压覆盖旧目录，不要另开无资料的新目录误判为数据丢失。需要接入外层更新时应单独确认现场目录和迁移方案，不自动跨目录复制资料。
+- **发布异常**。先暂停继续推广。核对线上版本仍是本次问题版、旧清单备份哈希准确且旧 app.zip 仍有效。经明确授权后，只将备份写回 `oss://luotuoruanjiangengx/updates/jian-xiang-mu/latest.json` 并读回校验。网站需要撤回时在其仓库恢复本产品原有卡片，避免覆盖他人的后续提交。保留已发布版本对象，另发更高修复版。还原清单只阻止后续升级，不能自动降级已装用户。
+- **原机升级异常**。停止监控和窗口，保留当前 app 及 app.previous，二者都可能含真实授权。核对启动路径、写权限、文件占用、磁盘空间。不能直接用旧备份覆盖现有授权、账户、待核对保护、队列或日志，不能把 app.previous 发给其他人。需要现场恢复时先取得明确授权，保留最新私密资料，仅恢复相容程序文件。软件回退无法恢复平台上已删除的项目。

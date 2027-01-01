@@ -2,6 +2,11 @@
 config/
 data/
 logs/
+app.previous/
+.venv/
+.env
+*.zip
+.ossutilconfig
 千川接口.txt
 账户ID.txt
 项目名称.txt
