@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from app import cleanup_history as history
 from app import project_cleanup as cleanup
 from app import project_monitor as monitor
 
@@ -185,6 +186,7 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(self.client.deleted or self.client.created or self.client.copied)
         self.assertEqual(ids(result[0]["cleanup_preview"]), [1, 2, 3, 4, 5, 6])
         self.assertFalse(cleanup.pending_batches(self.base))
+        self.assertEqual(history.read(self.base), ([], False))
 
     def test_disabled_never_deletes(self):
         cleanup.set_enabled(self.base, False)
@@ -204,6 +206,36 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(len(self.client.deleted), 1)
         self.assertEqual(len(self.client.created), 1)
         self.assertEqual(len(self.client.rows), 29)
+        rows, incomplete = history.read(self.base)
+        self.assertFalse(incomplete)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].summary, "已移除 2 / 6")
+        self.assertEqual(rows[0].outcome, "新项目已确认")
+        self.assertEqual([rows[0].result(p) for p in rows[0].projects], ["已移除"] * 2 + ["仍在列表"] * 4)
+
+    def test_history_can_recover_list_error_later_without_resending_delete(self):
+        original = self.client.list_projects
+        def listed(account):
+            if self.client.deleted:
+                raise TimeoutError("private response text")
+            return original(account)
+        self.client.list_projects = listed
+        self.scan()
+        before = history.read(self.base)[0][0]
+        self.assertIsNone(before.removed)
+        self.assertTrue(before.review_failed)
+        self.assertNotIn("private response text", next((self.base / "logs").glob("*.jsonl")).read_text(encoding="utf-8"))
+        self.client.list_projects = original
+        self.due()
+        self.scan()
+        after, incomplete = history.read(self.base)
+        self.assertFalse(incomplete)
+        self.assertEqual(len(after), 1)
+        self.assertEqual(after[0].key, before.key)
+        self.assertEqual(after[0].summary, "已移除 6 / 6")
+        self.assertEqual(after[0].outcome, "新项目已确认")
+        self.assertFalse(after[0].review_failed)
+        self.assertEqual(len(self.client.deleted), 1)
 
     def test_timeout_no_repeat_across_new_scan_queue_and_restart(self):
         self.client.delete_limit = 0
@@ -221,6 +253,10 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(len(self.client.deleted), 1)
         self.assertEqual(len(self.client.created), 1)
         self.assertFalse(cleanup.pending_batches(self.base))
+        rows, incomplete = history.read(self.base)
+        self.assertFalse(incomplete)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].removed, {"1"})
 
     def test_no_cleanup_on_incomplete_units_or_empty_source(self):
         self.client.fail_units = {5}
@@ -401,6 +437,10 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(len(self.client.deleted), 1)
         self.assertFalse(self.client.created)
         self.assertIn("12", cleanup.pending_batches(self.base))
+        rows, incomplete = history.read(self.base)
+        self.assertFalse(incomplete)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].summary, "已移除 0 / 6")
 
     def test_duplicate_unit_rows_cannot_trigger_cleanup(self):
         self.client.list_promotions = lambda account, pid: [
@@ -635,6 +675,10 @@ class ScanTests(unittest.TestCase):
             self.assertEqual(batch, [int(account)*100 + i for i in range(1, 7)])
             self.assertEqual(len(original(account)), 25)
         self.assertEqual(len(monitor.load_failure_queue(self.base)), 3)
+        scan = monitor.read_json(self.base / "data" / "last_project_monitor_scan.json")
+        self.assertEqual(scan["account_errors"], {str(i): "无查询权限" for i in (10, 11, 12)})
+        self.assertEqual(len(scan["accounts"]), 19)
+        self.assertEqual(len(history.read(self.base)[0]), 10)
 
 
 class ApiTests(unittest.TestCase):

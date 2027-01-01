@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -6,6 +7,57 @@ from pathlib import Path
 
 DEFAULT_THRESHOLD = 88
 DEFAULT_NEAR_THRESHOLD = 80
+
+
+def account_error_reason(error):
+    """Classify errors for the local UI without copying API messages into the scan."""
+    text = str(error).lower()
+    if any(word in text for word in ("permission", "forbidden", "无权", "权限", "未授权", "没有授权")):
+        return "无查询权限"
+    if any(word in text for word in ("token", "授权过期", "授权失效")):
+        return "授权异常"
+    if any(word in text for word in ("timeout", "timed out", "connection", "网络", "超时")):
+        return "网络异常"
+    return "查询失败"
+
+
+def account_coverage(base_dir, scan, failures=None):
+    """Compare the saved order with the last completed scan, never with project counts."""
+    base_dir = Path(base_dir)
+    try:
+        saved = (base_dir / "账户ID.txt").read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        saved = ""
+    ids = list(dict.fromkeys(re.findall(r"\b\d{10,}\b", saved)))
+    seen = {str(a["advertiser_id"]): a for a in scan.get("accounts") or [] if a.get("advertiser_id")}
+    errors = scan.get("account_errors")
+    legacy = not isinstance(errors, dict)
+    if legacy:
+        # 2.0.7 did not save failed accounts in the scan. Ignore unrelated queue tasks.
+        errors = {}
+        if ids and scan.get("generated_at"):
+            if failures is None:
+                failures = read_json(base_dir / "data" / "failure_queue.json", [])
+            for task in failures if isinstance(failures, list) else []:
+                if isinstance(task, dict) and task.get("stage") == "scan_account":
+                    errors[str(task.get("advertiser_id"))] = account_error_reason(task.get("last_error"))
+    rows = []
+    for pos, aid in enumerate(ids or list(dict.fromkeys([*seen, *errors])), 1):
+        account = seen.get(aid)
+        if account is not None:
+            partial = account.get("incomplete_units") or (legacy and aid in errors)
+            state = "partial" if partial else "ok"
+            reason = "部分单元数未取得" if partial else "查询正常"
+        elif not scan.get("generated_at") or (not legacy and aid not in errors):
+            state, reason = "pending", "等待下一轮扫描"
+        else:
+            state, reason = "missing", errors.get(aid, "本轮未返回结果")
+        rows.append({"position": pos, "account": aid, "state": state, "reason": reason,
+                     "count": int(account.get("project_count") or 0) if account is not None else None})
+    return {"rows": rows, "manual": bool(ids),
+            "detected": sum(row["count"] is not None for row in rows),
+            "missing": [row for row in rows if row["state"] == "missing"],
+            "pending": sum(row["state"] == "pending" for row in rows)}
 
 
 def hidden_subprocess_kwargs():
@@ -134,6 +186,7 @@ def collect_status(
 
     return {
         "running": bool(process_rows),
+        "coverage": account_coverage(base_dir, scan, failures),
         "worker_pids": [row["pid"] for row in process_rows if row.get("pid")],
         "generated_at": scan.get("generated_at") or "none",
         "account_count": len(accounts),
@@ -169,6 +222,7 @@ def collect_account_status(base_dir):
             }
         )
     return {
+        "coverage": account_coverage(base_dir, scan),
         "generated_at": scan.get("generated_at") or "none",
         "account_count": len(accounts),
         "accounts": accounts,
@@ -226,7 +280,10 @@ def render_account_status(status):
         f"检测账户数: {status['account_count']}",
         "",
     ]
-    if not status["accounts"]:
+    coverage = status.get("coverage", {})
+    for row in coverage.get("missing", []):
+        lines.append(f"未检测到 | 第 {row['position']} 行 | {row['account']} | {row['reason']}")
+    if not status["accounts"] and not coverage.get("missing"):
         lines.append("未找到扫描结果。请先启动程序，等它完成一次扫描。")
         return "\n".join(lines)
 

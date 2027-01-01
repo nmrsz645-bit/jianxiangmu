@@ -15,6 +15,7 @@ from tkinter import messagebox, ttk
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import cleanup_history as history
 from app import project_cleanup as cleanup
 from app import project_monitor, status_panel, update_notice
 
@@ -194,6 +195,7 @@ class ManagerApp(tk.Tk):
         self.configure(bg=WINDOW_COLOR)
         self._build_style()
         self._build_shell()
+        self.next_retention_check = 0
         self.show_page("overview")
         self.refresh_all()
         self.after(10000, self.auto_refresh)
@@ -214,7 +216,8 @@ class ManagerApp(tk.Tk):
         tk.Label(sidebar, text="建项目监控", bg="#12343b", fg="white", font=("Microsoft YaHei UI", 18, "bold")).pack(anchor="w", padx=22, pady=(28, 4))
         tk.Label(sidebar, text="千川项目自动扩容", bg="#12343b", fg="#b5ced1", font=("Microsoft YaHei UI", 10)).pack(anchor="w", padx=22, pady=(0, 24))
         self.nav_buttons = {}
-        for key, label in (("overview", "总览"), ("accounts", "账户与项目"), ("cleanup", "项目清理"), ("auth", "授权配置"), ("control", "监控控制"), ("logs", "运行日志")):
+        for key, label in (("overview", "总览"), ("accounts", "账户与项目"), ("cleanup", "项目清理"),
+                           ("history", "清理记录"), ("auth", "授权配置"), ("control", "监控控制"), ("logs", "运行日志")):
             button = tk.Button(sidebar, text=label, anchor="w", relief="flat", borderwidth=0, padx=22, pady=12, bg="#12343b", fg="#d9ecee", activebackground="#1c545b", activeforeground="white", font=("Microsoft YaHei UI", 11), command=lambda item=key: self.show_page(item))
             button.pack(fill="x")
             self.nav_buttons[key] = button
@@ -234,6 +237,7 @@ class ManagerApp(tk.Tk):
         self._build_overview()
         self._build_accounts()
         self._build_cleanup()
+        self._build_history()
         self._build_auth()
         self._build_control()
         self._build_logs()
@@ -314,9 +318,16 @@ class ManagerApp(tk.Tk):
             box.pack(side="left", fill="x", expand=True, padx=(0 if key == "running" else 10, 0), ipady=12)
             tk.Label(box, text=label, bg=PANEL_COLOR, fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=16)
             var = tk.StringVar(value="--")
-            tk.Label(box, textvariable=var, bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 18, "bold")).pack(anchor="w", padx=16, pady=(5, 0))
+            value = tk.Label(box, textvariable=var, bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 18, "bold"))
+            value.pack(anchor="w", padx=16, pady=(5, 0))
+            if key == "accounts":
+                value.configure(cursor="hand2")
+                value.bind("<Button-1>", lambda _event: self.open_account_checks())
             self.metric_vars[key] = var
-        content = tk.Frame(page, bg=WINDOW_COLOR)
+        self.account_alert = tk.Button(page, relief="flat", borderwidth=0, anchor="w", padx=14, pady=7,
+                                       bg="#fff0ed", fg=DANGER_COLOR, cursor="hand2",
+                                       font=("Microsoft YaHei UI", 10, "bold"), command=self.open_account_checks)
+        self.overview_content = content = tk.Frame(page, bg=WINDOW_COLOR)
         content.pack(fill="both", expand=True, padx=32, pady=18)
         left = self.card(content)
         left.pack(side="left", fill="both", expand=True, padx=(0, 9))
@@ -332,27 +343,76 @@ class ManagerApp(tk.Tk):
         self.recent_log = tk.Text(right, bg=PANEL_COLOR, fg=TEXT_COLOR, relief="flat", borderwidth=0, wrap="word", font=("Consolas", 9), state="disabled")
         self.recent_log.pack(fill="both", expand=True, padx=14, pady=(0, 12))
 
+    def table(self, parent, columns, stretch, height=5):
+        frame = tk.Frame(parent, bg=PANEL_COLOR)
+        frame.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        tree = ttk.Treeview(frame, columns=[key for key, _, _ in columns], show="headings",
+                            height=height, selectmode="browse")
+        for key, title, width in columns:
+            tree.heading(key, text=title, anchor="w")
+            tree.column(key, width=width, minwidth=width, anchor="w", stretch=key == stretch)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+        tree.tag_configure("ok", foreground=ACCENT_COLOR)
+        tree.tag_configure("missing", background="#fff0ed", foreground=DANGER_COLOR)
+        tree.tag_configure("partial", background="#fff7e8", foreground=WARNING_COLOR)
+        tree.tag_configure("pending", foreground=MUTED_COLOR)
+        return tree
+
     def _build_accounts(self):
-        page = self.page_frame("accounts", "账户与项目", "每行一个账户 ID。保存后，下一次监控将按此列表检测。")
+        page = self.page_frame("accounts", "账户与项目", "每行一个账户 ID。下方按最近一次扫描显示，点击检测结果可定位到上方对应行。")
         top = self.card(page)
         top.pack(fill="x", padx=32, pady=(0, 14))
         tk.Label(top, text="账户 ID", bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=16, pady=(14, 6))
-        self.account_text = tk.Text(top, height=4, bg="#fbfcfc", fg=TEXT_COLOR, relief="solid", borderwidth=1, font=("Consolas", 10))
-        self.account_text.pack(fill="x", padx=16)
+        field = tk.Frame(top, bg=PANEL_COLOR)
+        field.pack(fill="x", padx=16)
+        self.account_text = tk.Text(field, height=5, bg="#fbfcfc", fg=TEXT_COLOR, relief="solid", borderwidth=1,
+                                    font=("Consolas", 10), wrap="none")
+        scroll = ttk.Scrollbar(field, orient="vertical", command=self.account_text.yview)
+        self.account_text.configure(yscrollcommand=scroll.set)
+        self.account_text.tag_configure("missing", foreground=DANGER_COLOR, background="#ffe7e2")
+        self.account_text.insert("1.0", "\n".join(load_account_ids(self.base_dir)))
+        scroll.pack(side="right", fill="y")
+        self.account_text.pack(side="left", fill="x", expand=True)
         actions = tk.Frame(top, bg=PANEL_COLOR)
         actions.pack(fill="x", padx=16, pady=12)
         self.action_button(actions, "保存账户 ID", self.save_accounts).pack(side="left")
-        self.action_button(actions, "立即刷新列表", self.refresh_all, "#2f6570").pack(side="left", padx=10)
-        self.account_hint = tk.Label(actions, text="", bg=PANEL_COLOR, fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9))
+        self.action_button(actions, "刷新结果", self.refresh_all, "#2f6570").pack(side="left", padx=10)
+        self.account_hint = tk.Label(actions, text="", bg=PANEL_COLOR, fg=MUTED_COLOR, font=("Microsoft YaHei UI", 10, "bold"))
         self.account_hint.pack(side="right")
-        card = self.card(page)
-        card.pack(fill="both", expand=True, padx=32, pady=(0, 22))
-        tk.Label(card, text="各账户前 10 个项目", bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=16, pady=(14, 8))
-        self.account_tree = ttk.Treeview(card, columns=("account", "project", "units", "project_id"), show="headings")
-        for column, label, width in (("account", "账户", 200), ("project", "项目", 300), ("units", "单元数", 85), ("project_id", "项目 ID", 170)):
-            self.account_tree.heading(column, text=label)
-            self.account_tree.column(column, width=width, anchor="w")
-        self.account_tree.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.account_tabs = ttk.Notebook(page)
+        self.account_tabs.pack(fill="both", expand=True, padx=32, pady=(0, 22))
+        checks, projects = self.card(self.account_tabs), self.card(self.account_tabs)
+        self.account_tabs.add(checks, text="  账户检测  ")
+        self.account_tabs.add(projects, text="  各账户前 10 个项目  ")
+        bar = tk.Frame(checks, bg=PANEL_COLOR)
+        bar.pack(fill="x", padx=12, pady=9)
+        self.check_time = tk.Label(bar, bg=PANEL_COLOR, fg=MUTED_COLOR, font=("Microsoft YaHei UI", 9))
+        self.check_time.pack(side="left")
+        self.only_missing = tk.BooleanVar(value=False)
+        tk.Checkbutton(bar, text="只看未检测到的账户", bg=PANEL_COLOR, fg=DANGER_COLOR, cursor="hand2",
+                       variable=self.only_missing, command=self.refresh_accounts).pack(side="right")
+        self.check_tree = self.table(checks, (("position", "序号", 58), ("aid", "账户 ID", 196),
+            ("status", "检测状态", 106), ("count", "项目数", 76), ("reason", "说明", 180)), "reason")
+        self.check_tree.bind("<<TreeviewSelect>>", self.locate_account)
+        self.account_tree = self.table(projects, (("account", "账户 ID", 183), ("project", "项目名称", 222),
+            ("units", "单元数", 77), ("project_id", "项目 ID", 180)), "project")
+
+    def open_account_checks(self):
+        self.account_tabs.select(0)
+        self.only_missing.set(False)
+        self.show_page("accounts")
+        self.check_tree.yview_moveto(0)
+
+    def locate_account(self, _event):
+        selection = self.check_tree.selection()
+        if selection and selection[0].isdigit():
+            match = self.account_text.search(r"\m" + selection[0] + r"\M", "1.0", stopindex="end", regexp=True)
+            if match:
+                self.account_text.see(match)
+                self.account_text.mark_set("insert", match)
 
     def _build_cleanup(self):
         page = self.page_frame("cleanup", "项目清理", "只有重建需要新名额时才清理。按账户分别计算，保护本轮待复制的源项目。")
@@ -364,6 +424,7 @@ class ManagerApp(tk.Tk):
         self.cleanup_label.pack(side="left")
         self.cleanup_toggle = self.action_button(line, "", self.toggle_cleanup)
         self.cleanup_toggle.pack(side="right")
+        self.action_button(line, "查看清理记录", lambda: self.show_page("history"), "#2f6570").pack(side="right", padx=10)
         tk.Label(policy, text="满 30 个项目时，按平台创建时间跨组清理最早的 6 个，不足 6 个时按实际数量清理。",
                  bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 10), wraplength=650, justify="left").pack(anchor="w", padx=16)
         tk.Label(policy, text="包含正在投放的项目。删除整个项目会影响下属单元，软件无法撤销。",
@@ -373,7 +434,7 @@ class ManagerApp(tk.Tk):
         controls = tk.Frame(card, bg=PANEL_COLOR)
         controls.pack(fill="x", padx=16, pady=(14, 8))
         tk.Label(controls, text="预览账户", bg=PANEL_COLOR, fg=TEXT_COLOR, font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
-        self.cleanup_account = ttk.Combobox(controls, state="readonly", width=25, font=("Microsoft YaHei UI", 10))
+        self.cleanup_account = ttk.Combobox(controls, state="readonly", width=34, font=("Microsoft YaHei UI", 10))
         self.cleanup_account.pack(side="left", padx=10)
         self.cleanup_account.bind("<<ComboboxSelected>>", lambda _event: self.reset_preview())
         self.preview_button = self.action_button(controls, "只读预览", self.start_preview)
@@ -443,7 +504,7 @@ class ManagerApp(tk.Tk):
             ids = [str(row["advertiser_id"]) for row in status_panel.collect_account_status(self.base_dir)["accounts"]
                    if row.get("advertiser_id")]
         self.preview_ids = list(dict.fromkeys(ids + list(self.pending)))
-        labels = [f"账户 {n:02}  ·  尾号 {aid[-4:]}" + ("  待核对" if aid in self.pending else "")
+        labels = [f"{n:02}  ·  {aid}" + ("  待核对" if aid in self.pending else "")
                   for n, aid in enumerate(self.preview_ids, 1)]
         self.cleanup_account.configure(values=labels)
         if labels:
@@ -519,7 +580,7 @@ class ManagerApp(tk.Tk):
         if not batch:
             return
         names = "\n".join(p["name"] for p in batch.get("projects", []))
-        detail = (f"待重建 {batch['new_name']}\n上次提交的项目如下，结果请以平台为准。\n\n{names}\n\n"
+        detail = (f"账户 {account}\n待重建 {batch['new_name']}\n上次提交的项目如下，结果请以平台为准。\n\n{names}\n\n"
                   "仅在你已核对后台、确认无需继续等待时解除。解除本身不删除项目，"
                   "之后重建时可能再次删除最多 6 个项目。确认解除保护？")
         if messagebox.askyesno(APP_TITLE, detail, icon="warning", default="no"):
@@ -528,6 +589,95 @@ class ManagerApp(tk.Tk):
             except (OSError, cleanup.CleanupError) as exc:
                 messagebox.showerror(APP_TITLE, str(exc))
             self.refresh_cleanup()
+
+    def _build_history(self):
+        page = self.page_frame("history", "清理记录", "只保留最近 72 小时的清理批次。只读预览不计入记录，复查结果以平台未删除项目列表为准。")
+        bar = tk.Frame(page, bg=WINDOW_COLOR)
+        bar.pack(fill="x", padx=32, pady=(0, 12))
+        self.history_account = ttk.Combobox(bar, width=23, state="readonly", font=("Microsoft YaHei UI", 10))
+        self.history_account.pack(side="left")
+        self.history_account.bind("<<ComboboxSelected>>", lambda _event: self.refresh_history())
+        self.history_stats = tk.Label(bar, bg=WINDOW_COLOR, fg=ACCENT_COLOR, font=("Microsoft YaHei UI", 10, "bold"))
+        self.history_stats.pack(side="left", padx=14)
+        self.action_button(bar, "刷新记录", self.refresh_history, "#2f6570").pack(side="right")
+        upper = self.card(page)
+        upper.pack(fill="both", expand=True, padx=32, pady=(0, 12))
+        self.history_hint = tk.Label(upper, bg=PANEL_COLOR, fg=TEXT_COLOR, anchor="w",
+                                     font=("Microsoft YaHei UI", 10, "bold"))
+        self.history_hint.pack(fill="x", padx=14, pady=10)
+        self.history_tree = self.table(upper, (("time", "清理时间", 164), ("account", "账户 ID", 174),
+            ("result", "复查结果", 136), ("target", "重建目标", 154)), "target", 3)
+        self.history_tree.bind("<<TreeviewSelect>>", self.show_history_projects)
+        lower = self.card(page)
+        lower.pack(fill="both", expand=True, padx=32, pady=(0, 20))
+        self.history_detail = tk.Label(lower, bg=PANEL_COLOR, fg=TEXT_COLOR, anchor="w",
+                                       font=("Microsoft YaHei UI", 10, "bold"))
+        self.history_detail.pack(fill="x", padx=14, pady=10)
+        self.history_projects = self.table(lower, (("name", "项目名称", 239), ("time", "平台创建时间", 164),
+            ("status", "清理前状态", 103), ("result", "清理结果", 100)), "name", 6)
+        self.history_projects.bind("<Double-1>", self.history_project_info)
+        self.history_projects.bind("<Return>", self.history_project_info)
+        self.history_batches = {}
+
+    def refresh_history(self):
+        batches, incomplete = history.read(self.base_dir)
+        choices = ["全部账户", *dict.fromkeys(batch.account for batch in batches)]
+        selected = self.history_account.get()
+        self.history_account.configure(values=choices)
+        self.history_account.set(selected if selected in choices else choices[0])
+        if self.history_account.current() > 0:
+            batches = [b for b in batches if b.account == selected]
+        removed = sum(len(b.removed or ()) for b in batches)
+        unknown = sum(len(b.projects) for b in batches if b.removed is None)
+        self.history_stats.configure(text=f"{len(batches)} 批   ·   已移除 {removed} 个   ·   待复查 {unknown} 个")
+        if incomplete:
+            hint = "部分记录不完整或暂时无法读取，以下只统计可核实的记录。"
+        elif batches:
+            hint = "清理批次   ·   选择一行查看项目明细"
+        else:
+            hint = "最近 72 小时没有清理记录。需要重建且账户满 30 个项目时才会触发清理。"
+        self.history_hint.configure(text=hint, fg=WARNING_COLOR if incomplete else TEXT_COLOR)
+        updated = {b.key: b for b in batches}
+        if updated == self.history_batches and self.history_detail.cget("text"):
+            return
+        previous = self.history_tree.selection()
+        self.history_batches = updated
+        self.history_tree.delete(*self.history_tree.get_children())
+        for batch in batches:
+            tag = "pending" if batch.removed is None else "ok" if len(batch.removed) == len(batch.projects) else "partial"
+            self.history_tree.insert("", "end", iid=batch.key, tags=(tag,),
+                                     values=(batch.started, batch.account, batch.summary, batch.target))
+        if batches:
+            key = previous[0] if previous and previous[0] in updated else batches[0].key
+            self.history_tree.selection_set(key)
+            self.history_tree.see(key)
+        self.show_history_projects()
+
+    def show_history_projects(self, _event=None):
+        self.history_projects.delete(*self.history_projects.get_children())
+        selection = self.history_tree.selection()
+        batch = self.history_batches.get(selection[0]) if selection else None
+        if not batch:
+            self.history_detail.configure(text="项目明细")
+            return
+        note = "复查于 " + batch.checked if batch.checked else "尚无有效复查结果"
+        outcome = f"   ·   {batch.outcome}" if batch.outcome else ""
+        self.history_detail.configure(text=f"项目明细   ·   {note}{outcome}   ·   双击查看完整信息")
+        for index, project in enumerate(batch.projects):
+            result = batch.result(project)
+            tag = {"已移除": "ok", "仍在列表": "partial", "待复查": "pending"}[result]
+            self.history_projects.insert("", "end", iid=str(index), tags=(tag,), values=(
+                project["name"], project.get("project_create_time") or "未知", project_status(project), result))
+
+    def history_project_info(self, _event):
+        selected, picked = self.history_tree.selection(), self.history_projects.selection()
+        if selected and picked:
+            batch = self.history_batches[selected[0]]
+            project = batch.projects[int(picked[0])]
+            messagebox.showinfo("清理明细", f"账户 ID  {batch.account}\n清理时间  {batch.started}\n"
+                                f"重建目标  {batch.target}\n\n项目名称  {project['name']}\n项目 ID  {project['project_id']}\n"
+                                f"平台创建时间  {project.get('project_create_time') or '未知'}\n"
+                                f"清理前状态  {project_status(project)}\n复查结果  {batch.result(project)}")
 
     def _build_auth(self):
         page = self.page_frame("auth", "授权配置", "首次使用或更换千川接口时，在这里填写并导入授权。")
@@ -587,6 +737,10 @@ class ManagerApp(tk.Tk):
     def show_page(self, key):
         if key == "cleanup":
             self.refresh_cleanup()
+        elif key == "history":
+            self.refresh_history()
+        elif key == "accounts":
+            self.refresh_accounts()
         for name, page in self.pages.items():
             page.pack_forget()
             self.nav_buttons[name].configure(bg="#12343b")
@@ -612,17 +766,35 @@ class ManagerApp(tk.Tk):
         self.refresh_accounts()
         if self.pages["cleanup"].winfo_ismapped():
             self.refresh_cleanup()
+        if self.pages["history"].winfo_ismapped():
+            self.refresh_history()
         self.refresh_logs()
         self.after(10000, self.auto_refresh)
 
     def refresh_dashboard(self):
         status = status_panel.collect_status(self.base_dir)
+        if not status["running"] and time.monotonic() >= self.next_retention_check:
+            self.next_retention_check = time.monotonic() + 60
+            cleanup.expire_idle_history(self.base_dir)
         self.metric_vars["running"].set("运行中" if status["running"] else "未运行")
-        self.metric_vars["accounts"].set(str(status["account_count"]))
+        coverage = status["coverage"]
+        total = len(coverage["rows"])
+        self.metric_vars["accounts"].set(f"{coverage['detected']} / {total}" if total else "0")
+        missing = coverage["missing"]
+        self.nav_buttons["accounts"].configure(text=f"账户与项目  ·  {len(missing)} 未检测" if missing else "账户与项目")
+        if missing:
+            preview = "   ".join(row["account"] for row in missing[:3])
+            more = " 等" if len(missing) > 3 else ""
+            self.account_alert.configure(text=f"{len(missing)} 个账户未检测到    {preview}{more}     查看详情  ›")
+            if not self.account_alert.winfo_manager():
+                self.account_alert.pack(before=self.overview_content, fill="x", padx=32, pady=(12, 0))
+        else:
+            self.account_alert.pack_forget()
         self.metric_vars["projects"].set(str(status["project_count"]))
         self.metric_vars["full"].set(str(len(status["full_projects"])))
         self.metric_vars["failures"].set(str(status["failure_count"]))
-        self.overview_status.configure(text=f"最近扫描：{status['generated_at']}")
+        stamp = status["generated_at"].replace("T", " ")
+        self.overview_status.configure(text=f"最近扫描  {stamp}" if stamp != "none" else "等待首次扫描完成")
         for item in self.risk_tree.get_children():
             self.risk_tree.delete(item)
         risk_rows = status["full_projects"] + status["near_projects"]
@@ -633,18 +805,46 @@ class ManagerApp(tk.Tk):
         self.set_text(self.recent_log, "\n".join(status["recent_logs"] or ["暂无日志"]))
 
     def refresh_accounts(self):
-        ids = load_account_ids(self.base_dir)
-        current = self.account_text.get("1.0", "end").strip()
-        if not current:
-            self.account_text.insert("1.0", "\n".join(ids))
-        self.account_hint.configure(text=f"当前保存 {len(ids)} 个账户 ID")
         status = status_panel.collect_account_status(self.base_dir)
-        for item in self.account_tree.get_children():
-            self.account_tree.delete(item)
+        coverage = status["coverage"]
+        rows, missing = coverage["rows"], coverage["missing"]
+        total = len(rows)
+        source = "已保存" if coverage["manual"] else "自动获取"
+        summary = f"{source} {total}  ·  已检测 {coverage['detected']}  ·  未检测到 {len(missing)}"
+        if coverage["pending"]:
+            summary += f"  ·  待扫描 {coverage['pending']}"
+        self.account_hint.configure(text=summary, fg=DANGER_COLOR if missing else TEXT_COLOR)
+        self.account_text.tag_remove("missing", "1.0", "end")
+        bad = {row["account"] for row in missing}
+        for n, line in enumerate(self.account_text.get("1.0", "end-1c").splitlines(), 1):
+            for found in re.finditer(r"\b\d{10,}\b", line):
+                if found.group() in bad:
+                    self.account_text.tag_add("missing", f"{n}.{found.start()}", f"{n}.{found.end()}")
+        labels = {"ok": "已检测", "partial": "已检测", "missing": "未检测到", "pending": "待扫描"}
+        visible = missing if self.only_missing.get() else sorted(rows, key=lambda r: r["state"] != "missing")
+        stamp = status["generated_at"].replace("T", " ")
+        hint = f"最近扫描  {stamp}" if stamp != "none" else "等待首次扫描完成"
+        if not visible and self.only_missing.get():
+            hint += "   ·   暂无未检测记录"
+        self.check_time.configure(text=hint)
+        keys = []
+        for index, row in enumerate(visible):
+            aid, state = row["account"], row["state"]
+            keys.append(aid)
+            values = (row["position"], aid, labels[state], row["count"] if row["count"] is not None else "—", row["reason"])
+            if self.check_tree.exists(aid):
+                self.check_tree.item(aid, values=values, tags=(state,))
+                self.check_tree.move(aid, "", index)
+            else:
+                self.check_tree.insert("", index, iid=aid, values=values, tags=(state,))
+        self.check_tree.delete(*set(self.check_tree.get_children()).difference(keys))
+        previous = self.account_tree.yview()[0]
+        self.account_tree.delete(*self.account_tree.get_children())
         for account in status["accounts"]:
-            account_name = account.get("advertiser_name") or account.get("advertiser_id")
             for project in account.get("projects") or []:
-                self.account_tree.insert("", "end", values=(account_name, project.get("name"), project.get("unit_count"), project.get("project_id")))
+                self.account_tree.insert("", "end", values=(account["advertiser_id"], project["name"],
+                                                            project["unit_count"], project["project_id"]))
+        self.account_tree.yview_moveto(previous)
 
     def refresh_auth_fields(self):
         settings = load_interface_settings(self.base_dir)
@@ -680,6 +880,8 @@ class ManagerApp(tk.Tk):
             messagebox.showerror(APP_TITLE, str(exc))
             return
         append_ui_log(self.base_dir, f"account ids saved count={len(ids)}")
+        self.account_text.delete("1.0", "end")
+        self.account_text.insert("1.0", "\n".join(ids))
         clear_scan_cache(self.base_dir)
         self.refresh_dashboard()
         self.refresh_accounts()

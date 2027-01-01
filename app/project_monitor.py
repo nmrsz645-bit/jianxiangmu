@@ -15,6 +15,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import cleanup_history, status_panel
 from app import project_cleanup as cleanup
 
 API = "https://api.oceanengine.com"
@@ -204,9 +205,9 @@ def cleanup_old_logs(base_dir, hours=LOG_RETENTION_HOURS, now=None):
     if not log_dir.exists():
         return 0
     cutoff = (time.time() if now is None else now) - hours * 3600
-    removed = 0
+    removed = cleanup_history.prune(base_dir, now)
     for path in log_dir.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or cleanup_history.AUDIT_FILE.fullmatch(path.name):
             continue
         try:
             if path.stat().st_mtime < cutoff:
@@ -788,6 +789,7 @@ def _current_source(projects, task):
 def recover_interrupted_batch(client, base_dir, account, projects, queue):
     """Recover a crash after creation but before the normal queue was written."""
     batch = cleanup.pending_batches(base_dir).get(account)
+    cleanup.review_pending(base_dir, account, batch, projects)
     if not batch or any(str(task.get("advertiser_id")) == account
                         and task.get("stage") == "create_project_and_promotion"
                         and cleanup.matches(batch, task) for task in queue):
@@ -861,7 +863,7 @@ def _run_once(base_dir, threshold, root_account, dry_run):
     process_failure_queue(client, base_dir, dry_run=dry_run, defer_create=enabled)
     queue = load_failure_queue(base_dir)
     accounts = scan_accounts(client, direct_ids, root_account, queue)
-    scan = {"generated_at": datetime.now().isoformat(timespec="seconds"), "accounts": []}
+    scan = {"generated_at": datetime.now().isoformat(timespec="seconds"), "accounts": [], "account_errors": {}}
     spent = set()
     report = []
     for account in accounts:
@@ -874,6 +876,7 @@ def _run_once(base_dir, threshold, root_account, dry_run):
                     recover_interrupted_batch(client, base_dir, advertiser_id, projects, queue)
             queue = remove_failure(queue, {"stage": "scan_account", "advertiser_id": advertiser_id})
         except Exception as exc:
+            scan["account_errors"][advertiser_id] = status_panel.account_error_reason(str(exc))
             enqueue_failure(queue, {"stage": "scan_account", "advertiser_id": advertiser_id}, exc)
             logging.exception("queued account scan failure advertiser=%s", advertiser_id)
             continue
@@ -891,6 +894,7 @@ def _run_once(base_dir, threshold, root_account, dry_run):
             "advertiser_id": advertiser_id,
             "advertiser_name": account.get("name"),
             "project_count": len(projects),
+            "incomplete_units": len(enriched) != len(projects),
             "projects": top_project_rows(enriched, 10),
             "groups": summarize_groups(enriched),
         }
@@ -964,7 +968,7 @@ def _run_once(base_dir, threshold, root_account, dry_run):
             account_summary.update(project_count=len(current), projects=top_project_rows(current, 10),
                                    groups=summarize_groups(current))
     save_failure_queue(base_dir, queue)
-    write_json(Path(base_dir) / "data" / "last_project_monitor_scan.json", scan)
+    cleanup.write_atomic(Path(base_dir) / "data" / "last_project_monitor_scan.json", scan)
     write_json(Path(base_dir) / "data" / "last_project_monitor_report.json", report)
     return report
 

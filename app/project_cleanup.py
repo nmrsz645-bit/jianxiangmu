@@ -5,15 +5,18 @@ import logging
 import os
 import re
 import tempfile
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+from app import cleanup_history as history
 
 
 LIMIT = 30
 BATCH_SIZE = 6
 DELETE_PATH = "/open_api/v3.0/project/delete/"
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+TIME_FORMAT = history.TIME_FORMAT
 
 
 class CleanupError(RuntimeError):
@@ -72,6 +75,17 @@ def scan_lock(base_dir):
 
 def _pending_path(base_dir):
     return Path(base_dir) / "data" / "project_cleanup_pending.json"
+
+
+def expire_idle_history(base_dir):
+    """When the worker is stopped, keep the same retention rule without racing a scan."""
+    try:
+        if not history.has_expired(base_dir):
+            return
+        with scan_lock(base_dir):
+            history.prune(base_dir)
+    except (CleanupError, OSError):
+        return  # A busy scan also performs retention. Otherwise retry on the next refresh.
 
 
 def pending_batches(base_dir):
@@ -155,14 +169,48 @@ def display_rows(rows):
             for row in rows]
 
 
-def _audit(base_dir, account, event, **details):
+def _audit(base_dir, account, event, batch, **details):
     now = datetime.now()
+    started = history.timestamp(batch.get("time"))
+    if event != "准备清理" and started is not None and started < now.timestamp() - history.HOURS * 3600:
+        # A late confirmation can retire the guard but must not recreate expired history.
+        return
     path = Path(base_dir) / "logs" / f"project_cleanup_{now:%Y%m%d}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    record = {"time": now.strftime(TIME_FORMAT), "account": str(account), "event": event, **details}
+    record = {"time": now.strftime(TIME_FORMAT), "account": str(account), "event": event,
+              "batch_id": batch.get("batch_id"), "started_at": batch.get("time"), **details}
+    if event in ("准备清理", "人工核对后解除保护"):
+        record["batch"] = batch
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    logging.info("项目清理 %s 账户尾号 %s", event, str(account)[-4:])
+    logging.info("项目清理 %s，详情见清理记录", event)
+
+
+def missing_ids(batch, checked_rows):
+    remaining = {int(p["project_id"]) for p in checked_rows}
+    return [pid for pid in batch["project_ids"] if int(pid) not in remaining]
+
+
+def review_pending(base_dir, account, batch, checked_rows):
+    """Use an existing, validated scan to resolve a failed or delayed first review."""
+    if not batch:
+        return
+    started = history.timestamp(batch.get("time"))
+    if started is None or started < datetime.now().timestamp() - history.HOURS * 3600:
+        return
+    try:
+        batches, _ = history.read(base_dir)
+        for item in batches:
+            if item.account != str(account) or item.started != batch["time"] or item.target != batch["new_name"]:
+                continue
+            if item.batch_id != batch.get("batch_id"):
+                continue
+            missing = missing_ids(batch, checked_rows)
+            if not item.outcome and item.removed != set(map(str, missing)):
+                _audit(base_dir, account, "后续复查", batch, missing=missing, count=len(checked_rows))
+            return
+    except OSError:
+        logging.warning("本轮复查结果暂时无法写入清理记录")
 
 
 def matches(batch, task):
@@ -186,10 +234,12 @@ def finish_batch(base_dir, task, rows):
     if account in batches and matches(batches[account], task):
         batch = batches[account]
         target = batch.get("new_project_id") or task.get("new_project_id")
+        current = checked_projects(account, rows)
         if not target or not any(str(p["project_id"]) == str(target) and p["name"] == task["new_name"]
-                                 for p in checked_projects(account, rows)):
+                                 for p in current):
             raise CleanupError("新项目暂未在平台列表中核实，只复查，不重复创建或清理。")
-        _audit(base_dir, account, "目标项目已确认", new_name=task["new_name"])
+        review_pending(base_dir, account, batch, current)
+        _audit(base_dir, account, "目标项目已确认", batch, new_name=task["new_name"])
         del batches[account]
         write_atomic(_pending_path(base_dir), batches)
 
@@ -228,6 +278,7 @@ def free_space(client, base_dir, task, rows, protected, spent):
     if not is_enabled(base_dir) or (Path(base_dir) / "data" / "stop_monitor.flag").exists():
         raise CleanupError("已关闭自动清理或请求停止，本次不删除。")
     batch = {
+        "batch_id": uuid.uuid4().hex,
         "source_project_id": task["source_project_id"], "new_name": task["new_name"],
         "project_ids": ids, "projects": [dict(row, project_id=int(row["project_id"])) for row in display_rows(candidates)],
         "time": datetime.now().strftime(TIME_FORMAT),
@@ -245,10 +296,13 @@ def free_space(client, base_dir, task, rows, protected, spent):
     except Exception as exc:
         code = type(exc).__name__
     # Even code 0 can mean partial success. The fresh inventory decides capacity.
-    refreshed = checked_projects(account, client.list_projects(account))
-    remaining = {int(p["project_id"]) for p in refreshed}
-    removed = [pid for pid in ids if pid not in remaining]
-    _audit(base_dir, account, "清理后复查", code=code, errors=errors, missing=removed, count=len(refreshed))
+    try:
+        refreshed = checked_projects(account, client.list_projects(account))
+    except Exception:
+        _audit(base_dir, account, "复查失败", batch)
+        raise
+    removed = missing_ids(batch, refreshed)
+    _audit(base_dir, account, "清理后复查", batch, code=code, errors=errors, missing=removed, count=len(refreshed))
     if not removed or len(refreshed) >= LIMIT:
         raise CleanupError(f"清理结果待核对（返回 {code}，剩余 {len(refreshed)} 个项目），不会重复删除。")
     return refreshed
