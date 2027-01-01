@@ -1,6 +1,8 @@
 # 建项目监控交接文档
 
-**2.0.8** 增加最近 72 小时清理记录、未检测账户标记和完整账户 ID。旧版本的清理开关与防重复保护继续生效。没有改变重建阈值、账户范围和项目选择规则。发布与远程安装分别需要明确授权。
+**2.0.8 已正式发布**，增加最近 72 小时清理记录、未检测账户标记和完整账户 ID。旧版本的清理开关与防重复保护继续生效。没有改变重建阈值、账户范围和项目选择规则。后续发布与远程安装分别需要明确授权。
+
+2027-01-01 已同步 [GitHub Release](https://github.com/nmrsz645-bit/jianxiangmu/releases/tag/v2.0.8)、[下载站](https://download.luotuoqiluotuozhaoma.com/#jian-xiang-mu) 和[固定更新通道](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。在隔离副本中使用原版 2.0.5 和 2.0.7 的 Start.cmd 均已验证新版提示、确认安装、自动打开新界面和数据保留。复现这次发布以程序标签为准。接手其他电脑前单独判断其安装目录、运行状态和已有数据。
 
 **当前版本 2.0.8**。获取源码请从 [main](https://github.com/nmrsz645-bit/jianxiangmu) 克隆，复现该版本时核对 tag `v2.0.8`。接手先读 README、AGENTS、本文和[发布指南](docs/RELEASE-GUIDE.md)，再核对工作树、远端和[公开更新清单](https://luotuoruanjiangengx.oss-cn-beijing.aliyuncs.com/updates/jian-xiang-mu/latest.json)。本机交付物与验收范围见[版本记录](docs/releases/2.0.8.md)。
 
